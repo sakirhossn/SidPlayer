@@ -1,7 +1,7 @@
 # SidPlayer — Architecture & Optional libmpv Feasibility Evaluation
 
 **Date:** 2026-12-07  
-**Target:** SidPlayer v2.1.0 (Hardening Branch)  
+**Target:** SidPlayer v2.2.0 (Main Branch)  
 
 ## 1. Current Architecture (Chromium HTML5 `<video>` + `media://` + On-Demand FFmpeg)
 
@@ -30,4 +30,4 @@
 
 ## 3. Recommendation
 
-**Defer `libmpv` integration** for v2.1.0. Keeping the Chromium + `media://` + hardened FFmpeg architecture preserves full Electron sandboxing, zero native addon maintenance, clean MIT licensing without forced GPL binary bundling, and fast startup/build cycles. Revisit `libmpv` only as an isolated out-of-process JSON-IPC worker (`mpv.exe --wid=...`) if users explicitly request native PGS bitmap subtitles or zero-remux DTS/TrueHD passthrough.
+**Defer `libmpv` integration** for v2.2.0. Keeping the Chromium + `media://` + hardened FFmpeg architecture preserves full Electron sandboxing, zero native addon maintenance, clean MIT licensing without forced GPL binary bundling, and fast startup/build cycles. Revisit `libmpv` only as an isolated out-of-process JSON-IPC worker (`mpv.exe --wid=...`) if users explicitly request native PGS bitmap subtitles or zero-remux DTS/TrueHD passthrough.

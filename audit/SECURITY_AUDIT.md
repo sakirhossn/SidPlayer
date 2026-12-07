@@ -3,7 +3,7 @@
 **Date:** 2026-12-07  
 **Repository:** https://github.com/sakirhossn/SidPlayer  
 **Baseline Commit:** `main` (`8c3e9f90d90d88ef9c361d1b15b47072cd0bb198`, manifest `v2.0.1`)  
-**Target Branch:** `hardening-v2.1.0` (proposed `v2.1.0`, local unpushed changes; `package.json` version unchanged pending owner approval)  
+**Target Release:** `main` — `v2.2.0` (Security Hardening, Playback Fixes & Feature Release)  
 **Assessment Scope:** Full static code inspection, lockfile/dependency audit, automated Vitest security & media-fixture tests, Vite/TypeScript build, and local Windows x64 packaged binary verification (`release\win-unpacked\SidPlayer.exe`).
 
 > [!IMPORTANT]
@@ -62,4 +62,4 @@ SidPlayer is a **local-first Windows desktop media player**. Even without an int
 2. **Dev-Only `electron-builder` Transitive Advisories:** Upstream `electron-builder@26.18.1` transitively retains older `tar`/`glob`/`minimatch` packages used during packaging; mitigated operationally by running packaging only on trusted local checkouts and locked `package-lock.json`.
 3. **Subtitle Markup & External Tools Scope:** Extracted subtitles are capped (15 MB / 50,000 cues) and stripped of markup/control sequences to text cues, sacrificing advanced ASS karaoke/vector animations and bitmap PGS subtitles cleanly rather than risking unsafe HTML injection.
 4. **Repository `LICENSE` File:** Deferred pending explicit repository owner authorization (`package.json` already specifies `"license": "MIT"`).
-5. **Clean Windows VM Matrix:** Automated unit/integration suites and packaged Electron 45 launch checks passed locally, whereas clean-VM tests (no FFmpeg installed, UAC installer click-through, and v2.0.1 -> v2.1.0 upgrade migration) require manual execution outside this workspace.
+5. **Clean Windows VM Matrix:** Automated unit/integration suites and packaged Electron 45 launch checks passed locally, whereas clean-VM tests (no FFmpeg installed, UAC installer click-through, and v2.0.1 -> v2.2.0 upgrade migration) require manual execution outside this workspace.

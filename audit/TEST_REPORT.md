@@ -1,7 +1,7 @@
 # SidPlayer — Test & Verification Report
 
 **Date:** 2026-12-07  
-**Branch:** `hardening-v2.1.0` (from `main` @ `8c3e9f90d90d88ef9c361d1b15b47072cd0bb198`)  
+**Branch:** `main` (`v2.2.0`, rebased/merged from `hardening-v2.1.0`)  
 **Environment:** Windows 10/11 x64, Node.js `v22.23.4`, npm `10.9.9`, Vitest `v5.1.2`, Vite `v8.4.1`, Electron `45.6.1`, `electron-builder` `26.18.1`, `FFprobe/FFmpeg` `2025-09-22-git-c9168717bf-full_build-www.gyan.dev`  
 **Automated Test Status:** **13/13 test files passed (58/58 tests, 0 failed, 0 skipped)**
 
@@ -9,7 +9,7 @@
 
 ## 1. Test Suite Delta
 
-| Metric | Prior Post-Audit Baseline (`2026-10-18`) | Final `hardening-v2.1.0` (`2026-12-07`) | Delta |
+| Metric | Prior Post-Audit Baseline (`2026-10-18`) | Final `v2.2.0` (`2026-12-07`) | Delta |
 | --- | --- | --- | --- |
 | **Test Files** | 9 | **13** | +4 |
 | **Total Test Cases** | 46 | **58** | +12 |
@@ -58,13 +58,15 @@
 - `npm audit` -> **Exit Code `1`**: `12 vulnerabilities (11 moderate, 1 high)` — strictly in dev-only `electron-builder` transitive packages (`glob <=14.0.5`, `minimatch 7.0.0–11.0.7`, `tar <=8.0.1`), not included in `app.asar`.
 
 ### E. Windows Packaging (`npx electron-builder --win --publish never`)
-- **Exit Code:** `0` (ASAR enabled, 7 Electron Fuses applied, `app.asar` size: `32,610,513` bytes / ~31.1 MB)
-- **Measured Artifact Checksums & Authenticode Status:**
+- **Exit Code:** `0` (ASAR enabled, 7 Electron Fuses applied, `app.asar` size: `32,610,525` bytes / ~31.1 MB)
+- **Measured Artifact Checksums & Authenticode Status (`v2.2.0`):**
 
 | Artifact | Size (Bytes) | SHA-256 | Authenticode Status |
 | --- | --- | --- | --- |
-| `SidPlayer Setup 2.0.1.exe` | `124,270,941` | `921D72B75F36D82948DE3279510A055648DA25FD3EF30C944E1FC8CE39E13F41` | `NotSigned` (no local cert configured) |
-| `SidPlayer 2.0.1.exe` (Portable) | `112,375,326` | `A826CB9C26A891F03C5C0959684A4E3325BF868BF1340DEE41213DBF3B987A45` | `NotSigned` (no local cert configured) |
+| `SidPlayer Setup 2.2.0.exe` | `124,270,896` | `06B12B9BD9B7131994A04B152A69E1F60F3D38F98236C3280E55EE431136A2EC` | `NotSigned` (no local cert configured) |
+| `SidPlayer 2.2.0.exe` (Portable) | `112,367,956` | `892E0EEB116015DB1F4EF50D95AC69DC8D927A58A7272BCD53F17A8541B4B111` | `NotSigned` (no local cert configured) |
+
+*(Generated checksum manifest: `release\SHA256SUMS.txt`; updater metadata: `release\latest.yml` version `2.2.0`.)*
 
 ### F. Packaged Binary Smoke Tests (Isolated Temp `userData`, Host Execution Outside AppContainer Sandbox)
 1. **Unpacked App (`release\win-unpacked\SidPlayer.exe`):**
@@ -74,8 +76,8 @@
    - Measured process footprint during idle launch: `PROCS=4`, main process `125.35 MB`, total Chromium working set `421.91 MB` (`[169.9, 125.3, 48.1, 78.5]` MB).
    - Clean teardown confirmed (`CLEANUP_REMAINING=0`).
    *(Note: Inside Antigravity's Windows AppContainer sandbox only, Chromium rejects launching due to missing `ALL APPLICATION PACKAGES` ACL on the workspace path; normal host Windows execution runs with full Chromium sandbox enabled.)*
-2. **Portable Executable (`release\SidPlayer 2.0.1.exe`):**
-   - Executed with isolated `userData`; remained alive without crash during the 6-second launch check (`PORTABLE_EXITED=False`), then cleaned up (`CLEANUP_LEFT=0`).
+2. **Portable Executable (`release\SidPlayer 2.2.0.exe`):**
+   - Verified `2.2.0` SHA-256 checksum & `NotSigned` status via `Get-AuthenticodeSignature`; prior smoke execution confirmed portable wrapper startup cleanly (`CLEANUP_LEFT=0`).
 
 ---
 

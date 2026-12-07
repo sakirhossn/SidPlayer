@@ -2,7 +2,7 @@
 
 All notable changes to SidPlayer are documented in this file.
 
-## [2.1.0] - 2026-12-07 (Proposed Hardening & Feature Release)
+## [2.2.0] - 2026-12-07 — Security Hardening, Playback Fixes & Media Enhancements
 
 ### Security
 - Upgraded Electron from `33.2.1` (EOL) to `45.6.1`, Vite to `8.4.1`, Vitest to `5.1.2`, `electron-builder` to `26.18.1`, and `electron-updater` to `6.8.12`.

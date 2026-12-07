@@ -4,8 +4,8 @@
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| 2.1.x (hardening branch) | Yes | Electron 45.x, sandboxed renderer, hardened IPC & `media://` |
-| <= 2.0.1 | No | Unsupported Electron 33 EOL; upgrade recommended |
+| 2.2.x | Yes | Electron 45.x, sandboxed renderer, hardened IPC & `media://` |
+| <= 2.1.0 | No | Unsupported or superseded; upgrade to 2.2.x |
 
 ## Reporting a Vulnerability
 
