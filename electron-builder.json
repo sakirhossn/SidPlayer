@@ -2,6 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.sidplayer.desktop",
   "productName": "SidPlayer",
+  "asar": true,
   "directories": {
     "output": "release"
   },
@@ -16,6 +17,15 @@
     "dist",
     "dist-electron"
   ],
+  "electronFuses": {
+    "runAsNode": false,
+    "enableCookieEncryption": true,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "onlyLoadAppFromAsar": true,
+    "grantFileProtocolExtraPrivileges": false
+  },
   "nsis": {
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
@@ -36,45 +46,21 @@
       }
     ],
     "forceCodeSigning": false,
-    "sign": null,
-    "signAndEditExecutable": false,
     "fileAssociations": [
-      {
-        "ext": "mp4",
-        "name": "MPEG-4 Video",
-        "description": "Video File",
-        "role": "Viewer"
-      },
-      {
-        "ext": "mkv",
-        "name": "Matroska Video",
-        "description": "Video File",
-        "role": "Viewer"
-      },
-      {
-        "ext": "webm",
-        "name": "WebM Video",
-        "description": "Video File",
-        "role": "Viewer"
-      },
-      {
-        "ext": "avi",
-        "name": "AVI Video",
-        "description": "Video File",
-        "role": "Viewer"
-      },
-      {
-        "ext": "mov",
-        "name": "QuickTime Video",
-        "description": "Video File",
-        "role": "Viewer"
-      },
-      {
-        "ext": "m4v",
-        "name": "Apple Video",
-        "description": "Video File",
-        "role": "Viewer"
-      }
+      { "ext": "mp4", "name": "MPEG-4 Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "mkv", "name": "Matroska Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "webm", "name": "WebM Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "avi", "name": "AVI Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "mov", "name": "QuickTime Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "wmv", "name": "Windows Media Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "flv", "name": "Flash Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "m4v", "name": "Apple Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "ts", "name": "MPEG Transport Stream", "description": "Video File", "role": "Viewer" },
+      { "ext": "mpg", "name": "MPEG Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "mpeg", "name": "MPEG Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "3gp", "name": "3GPP Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "m2ts", "name": "Blu-ray BDAV Video", "description": "Video File", "role": "Viewer" },
+      { "ext": "vob", "name": "DVD Video Object", "description": "Video File", "role": "Viewer" }
     ]
   }
 }

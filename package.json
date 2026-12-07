@@ -26,27 +26,25 @@
   },
   "homepage": "https://github.com/sakirhossn/SidPlayer",
   "dependencies": {
-    "clsx": "^2.1.1",
-    "electron-updater": "^6.8.9",
+    "electron-updater": "^6.8.12",
     "lucide-react": "^1.16.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "tailwind-merge": "^2.5.4"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@types/node": "^22.10.1",
+    "@electron/fuses": "^2.1.3",
+    "@types/node": "^22.20.7",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.20",
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.16",
+    "@vitejs/plugin-react": "^6.3.1",
+    "autoprefixer": "^10.7.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.1",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^3.4.19",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3",
-    "vite-plugin-electron": "^0.29.0",
-    "vite-plugin-electron-renderer": "^0.14.6",
-    "vitest": "^2.1.8"
+    "vite": "^8.4.1",
+    "vite-plugin-electron": "^1.2.0",
+    "vitest": "^5.1.2"
   }
 }
