@@ -1,94 +1,233 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import https from 'https'
+import https from 'node:https'
 import { UpdateStatus, UpdateInfo, UpdateProgress } from '../shared/types'
+import { isApprovedExternalUrl } from './security'
+
+const GITHUB_OWNER = 'sakirhossn'
+const GITHUB_REPO = 'SidPlayer'
+const RELEASES_PAGE_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`
+
+export function isPortableBuild(): boolean {
+  return Boolean(process.env.PORTABLE_EXECUTABLE_DIR)
+}
+
+export function compareSemver(current: string, latest: string): boolean {
+  const parse = (ver: string) => {
+    const cleaned = ver.trim().replace(/^v/i, '')
+    const [core, pre] = cleaned.split('-', 2)
+    const nums = core.split('.').map((p) => {
+      const n = parseInt(p, 10)
+      return Number.isFinite(n) && n >= 0 ? n : 0
+    })
+    return {
+      major: nums[0] || 0,
+      minor: nums[1] || 0,
+      patch: nums[2] || 0,
+      pre: pre || ''
+    }
+  }
+
+  const c = parse(current)
+  const l = parse(latest)
+
+  if (l.major !== c.major) return l.major > c.major
+  if (l.minor !== c.minor) return l.minor > c.minor
+  if (l.patch !== c.patch) return l.patch > c.patch
+
+  // Stable release > pre-release with same major.minor.patch
+  if (c.pre && !l.pre) return true
+  if (!c.pre && l.pre) return false
+  if (c.pre && l.pre) return l.pre > c.pre
+  return false
+}
 
 let updateStatus: UpdateStatus = {
   status: 'idle',
-  currentVersion: app.getVersion()
+  currentVersion: typeof app !== 'undefined' && app?.getVersion ? app.getVersion() : '2.0.1',
+  isPortable: isPortableBuild(),
+  signedRelease: false
 }
 
 let targetWindow: BrowserWindow | null = null
 
 function sendStatusToRenderer(status: UpdateStatus) {
-  updateStatus = status
+  updateStatus = {
+    ...status,
+    isPortable: isPortableBuild(),
+    signedRelease: false
+  }
   if (targetWindow && !targetWindow.isDestroyed()) {
     targetWindow.webContents.send('updater-status-changed', updateStatus)
   }
 }
 
-/**
- * Fallback direct release check against GitHub Releases API
- */
-async function fetchLatestGitHubRelease(): Promise<{ version: string; releaseNotes: string; downloadUrl: string; publishedAt: string } | null> {
+async function fetchLatestGitHubRelease(): Promise<{
+  ok: boolean
+  version?: string
+  releaseNotes?: string
+  downloadUrl?: string
+  publishedAt?: string
+  error?: string
+}> {
   return new Promise((resolve) => {
     const options = {
       hostname: 'api.github.com',
-      path: '/repos/sakirhossn/SidPlayer/releases/latest',
+      path: `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
       headers: {
-        'User-Agent': 'SidPlayer-Desktop-App'
+        'User-Agent': 'SidPlayer-Desktop-App',
+        Accept: 'application/vnd.github+json'
       },
       timeout: 8000
     }
 
     const req = https.get(options, (res) => {
       let data = ''
+      let abortedForSize = false
       res.on('data', (chunk) => {
+        if (data.length + chunk.length > 512 * 1024) {
+          abortedForSize = true
+          req.destroy()
+          return
+        }
         data += chunk
       })
       res.on('end', () => {
+        if (abortedForSize) {
+          resolve({ ok: false, error: 'GitHub API response exceeded size limit' })
+          return
+        }
+        if (res.statusCode !== 200) {
+          resolve({ ok: false, error: `GitHub API returned HTTP ${res.statusCode}` })
+          return
+        }
         try {
-          if (res.statusCode === 200) {
-            const parsed = JSON.parse(data)
-            const tagName = parsed.tag_name || ''
-            const version = tagName.replace(/^v/, '')
-            const downloadUrl = parsed.html_url || 'https://github.com/sakirhossn/SidPlayer/releases'
-            resolve({
-              version,
-              releaseNotes: parsed.body || 'No release notes provided.',
-              downloadUrl,
-              publishedAt: parsed.published_at
-            })
-          } else {
-            resolve(null)
-          }
+          const parsed = JSON.parse(data)
+          const tagName = String(parsed.tag_name || '')
+          const version = tagName.replace(/^v/i, '')
+          const rawUrl = String(parsed.html_url || RELEASES_PAGE_URL)
+          const downloadUrl = isApprovedExternalUrl(rawUrl) ? rawUrl : RELEASES_PAGE_URL
+          resolve({
+            ok: true,
+            version,
+            releaseNotes: typeof parsed.body === 'string' ? parsed.body : 'No release notes provided.',
+            downloadUrl,
+            publishedAt: typeof parsed.published_at === 'string' ? parsed.published_at : undefined
+          })
         } catch {
-          resolve(null)
+          resolve({ ok: false, error: 'Failed to parse GitHub release metadata' })
         }
       })
     })
 
-    req.on('error', () => resolve(null))
+    req.on('error', (err) => resolve({ ok: false, error: err.message || 'Network error while checking updates' }))
     req.on('timeout', () => {
       req.destroy()
-      resolve(null)
+      resolve({ ok: false, error: 'Update check timed out' })
     })
   })
 }
 
-function compareSemver(current: string, latest: string): boolean {
-  // Returns true if latest > current
-  const cParts = current.replace(/^v/, '').split('.').map((p) => parseInt(p, 10) || 0)
-  const lParts = latest.replace(/^v/, '').split('.').map((p) => parseInt(p, 10) || 0)
+export function getUpdateStatus(): UpdateStatus {
+  return updateStatus
+}
 
-  for (let i = 0; i < Math.max(cParts.length, lParts.length); i++) {
-    const c = cParts[i] || 0
-    const l = lParts[i] || 0
-    if (l > c) return true
-    if (l < c) return false
+export async function checkForAppUpdates(): Promise<UpdateStatus> {
+  const currentVersion = app.getVersion()
+  sendStatusToRenderer({
+    status: 'checking',
+    currentVersion
+  })
+
+  // Unpackaged dev or Portable builds use manual GitHub Release verification
+  if (!app.isPackaged || isPortableBuild()) {
+    const gh = await fetchLatestGitHubRelease()
+    if (!gh.ok || !gh.version) {
+      sendStatusToRenderer({
+        status: 'error',
+        currentVersion,
+        error: gh.error || 'Unable to reach GitHub Releases'
+      })
+      return updateStatus
+    }
+
+    if (compareSemver(currentVersion, gh.version)) {
+      sendStatusToRenderer({
+        status: 'available',
+        currentVersion,
+        updateInfo: {
+          version: gh.version,
+          releaseDate: gh.publishedAt,
+          releaseNotes: gh.releaseNotes,
+          downloadUrl: gh.downloadUrl
+        }
+      })
+    } else {
+      sendStatusToRenderer({
+        status: 'not-available',
+        currentVersion
+      })
+    }
+    return updateStatus
   }
-  return false
+
+  try {
+    await autoUpdater.checkForUpdates()
+  } catch (err: any) {
+    sendStatusToRenderer({
+      status: 'error',
+      currentVersion,
+      error: err?.message || 'Failed to check for updates'
+    })
+  }
+  return updateStatus
+}
+
+export async function downloadAppUpdate(): Promise<{ success: boolean; error?: string; openedBrowser?: boolean }> {
+  const targetUrl = updateStatus.updateInfo?.downloadUrl
+  const safeUrl = targetUrl && isApprovedExternalUrl(targetUrl) ? targetUrl : RELEASES_PAGE_URL
+
+  if (!app.isPackaged || isPortableBuild()) {
+    await shell.openExternal(safeUrl)
+    return { success: true, openedBrowser: true }
+  }
+
+  try {
+    sendStatusToRenderer({
+      status: 'downloading',
+      currentVersion: app.getVersion(),
+      updateInfo: updateStatus.updateInfo
+    })
+    await autoUpdater.downloadUpdate()
+    return { success: true }
+  } catch (err: any) {
+    sendStatusToRenderer({
+      status: 'error',
+      currentVersion: app.getVersion(),
+      error: err?.message || 'Failed to download update'
+    })
+    return { success: false, error: err?.message || 'Failed to download update' }
+  }
+}
+
+export function quitAndInstallAppUpdate(): void {
+  if (app.isPackaged && !isPortableBuild() && updateStatus.status === 'downloaded') {
+    autoUpdater.quitAndInstall(false, true)
+  }
 }
 
 export function initAutoUpdater(mainWindow: BrowserWindow): void {
   targetWindow = mainWindow
-  updateStatus.currentVersion = app.getVersion()
+  updateStatus = {
+    status: 'idle',
+    currentVersion: app.getVersion(),
+    isPortable: isPortableBuild(),
+    signedRelease: false
+  }
 
-  // Configure autoUpdater
   autoUpdater.autoDownload = false
-  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.autoInstallOnAppQuit = false
 
-  // Event handlers
   autoUpdater.on('checking-for-update', () => {
     sendStatusToRenderer({
       status: 'checking',
@@ -97,11 +236,12 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
   })
 
   autoUpdater.on('update-available', (info) => {
+    const candidateUrl = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`
     const updateInfo: UpdateInfo = {
       version: info.version,
       releaseDate: info.releaseDate,
       releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : undefined,
-      downloadUrl: `https://github.com/sakirhossn/SidPlayer/releases/tag/v${info.version}`
+      downloadUrl: isApprovedExternalUrl(candidateUrl) ? candidateUrl : RELEASES_PAGE_URL
     }
 
     sendStatusToRenderer({
@@ -145,117 +285,12 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
     })
   })
 
-  autoUpdater.on('error', async (err) => {
-    console.warn('electron-updater error or unpackaged environment:', err?.message || err)
-    
-    // In dev / unpackaged mode or fallback, check GitHub API directly
-    const ghRelease = await fetchLatestGitHubRelease()
-    if (ghRelease && compareSemver(app.getVersion(), ghRelease.version)) {
-      sendStatusToRenderer({
-        status: 'available',
-        currentVersion: app.getVersion(),
-        updateInfo: {
-          version: ghRelease.version,
-          releaseDate: ghRelease.publishedAt,
-          releaseNotes: ghRelease.releaseNotes,
-          downloadUrl: ghRelease.downloadUrl
-        }
-      })
-    } else {
-      sendStatusToRenderer({
-        status: 'not-available',
-        currentVersion: app.getVersion(),
-        error: err?.message
-      })
-    }
-  })
-
-  // Register IPC handlers
-  ipcMain.handle('updater-check-for-updates', async () => {
+  autoUpdater.on('error', (err) => {
+    console.warn('electron-updater error:', err?.message || err)
     sendStatusToRenderer({
-      status: 'checking',
-      currentVersion: app.getVersion()
+      status: 'error',
+      currentVersion: app.getVersion(),
+      error: err?.message || 'Update check failed'
     })
-
-    if (!app.isPackaged) {
-      // In dev mode, test via GitHub Releases API directly
-      const ghRelease = await fetchLatestGitHubRelease()
-      if (ghRelease && compareSemver(app.getVersion(), ghRelease.version)) {
-        sendStatusToRenderer({
-          status: 'available',
-          currentVersion: app.getVersion(),
-          updateInfo: {
-            version: ghRelease.version,
-            releaseDate: ghRelease.publishedAt,
-            releaseNotes: ghRelease.releaseNotes,
-            downloadUrl: ghRelease.downloadUrl
-          }
-        })
-      } else {
-        sendStatusToRenderer({
-          status: 'not-available',
-          currentVersion: app.getVersion()
-        })
-      }
-      return updateStatus
-    }
-
-    try {
-      await autoUpdater.checkForUpdates()
-    } catch (err: any) {
-      // Fallback to GitHub API
-      const ghRelease = await fetchLatestGitHubRelease()
-      if (ghRelease && compareSemver(app.getVersion(), ghRelease.version)) {
-        sendStatusToRenderer({
-          status: 'available',
-          currentVersion: app.getVersion(),
-          updateInfo: {
-            version: ghRelease.version,
-            releaseDate: ghRelease.publishedAt,
-            releaseNotes: ghRelease.releaseNotes,
-            downloadUrl: ghRelease.downloadUrl
-          }
-        })
-      } else {
-        sendStatusToRenderer({
-          status: 'error',
-          currentVersion: app.getVersion(),
-          error: err.message
-        })
-      }
-    }
-    return updateStatus
-  })
-
-  ipcMain.handle('updater-download-update', async () => {
-    if (!app.isPackaged) {
-      if (updateStatus.updateInfo?.downloadUrl) {
-        shell.openExternal(updateStatus.updateInfo.downloadUrl)
-      }
-      return { success: true, openedBrowser: true }
-    }
-
-    try {
-      sendStatusToRenderer({
-        status: 'downloading',
-        currentVersion: app.getVersion(),
-        updateInfo: updateStatus.updateInfo
-      })
-      await autoUpdater.downloadUpdate()
-      return { success: true }
-    } catch (err: any) {
-      if (updateStatus.updateInfo?.downloadUrl) {
-        shell.openExternal(updateStatus.updateInfo.downloadUrl)
-      }
-      return { success: false, error: err.message }
-    }
-  })
-
-  ipcMain.handle('updater-quit-and-install', () => {
-    autoUpdater.quitAndInstall(false, true)
-  })
-
-  ipcMain.handle('updater-get-status', () => {
-    return updateStatus
   })
 }

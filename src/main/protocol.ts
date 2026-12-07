@@ -1,7 +1,8 @@
-import { app, protocol } from 'electron'
-import fs from 'fs'
-import path from 'path'
+import { protocol } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
 import { store } from './store'
+import { fileAccessRegistry } from './security'
 
 const MIME_TYPES: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -16,15 +17,17 @@ const MIME_TYPES: Record<string, string> = {
   '.ts': 'video/mp2t',
   '.m2ts': 'video/mp2t',
   '.flv': 'video/x-flv',
+  '.3gp': 'video/3gpp',
+  '.vob': 'video/mpeg',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
-  '.srt': 'text/plain',
-  '.vtt': 'text/vtt',
-  '.ass': 'text/plain',
-  '.ssa': 'text/plain'
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.ass': 'text/plain; charset=utf-8',
+  '.ssa': 'text/plain; charset=utf-8'
 }
 
 export interface RangeSpec {
@@ -32,17 +35,34 @@ export interface RangeSpec {
   end: number
 }
 
+const STRICT_DIGITS_RE = /^\d+$/
+
+function parseStrictSafeInt(str: string): number | null {
+  if (!STRICT_DIGITS_RE.test(str)) return null
+  const val = Number(str)
+  if (!Number.isSafeInteger(val) || val < 0) return null
+  return val
+}
+
 /**
- * RFC 7233 compliant HTTP Range parser.
- * Supports prefix ranges (bytes=0-499), open-ended ranges (bytes=500-),
- * and suffix ranges (bytes=-500).
+ * Strict RFC 7233 compliant HTTP Range parser.
+ * Supports single prefix ranges (bytes=0-499), open-ended ranges (bytes=500-),
+ * and suffix ranges (bytes=-500). Rejects partial numbers (e.g. "10abc"),
+ * unsafe integers, and multi-range specs with 'invalid'.
  */
 export function parseHttpRange(rangeHeader: string, fileSize: number): RangeSpec | 'invalid' | null {
-  if (!rangeHeader || !rangeHeader.startsWith('bytes=')) {
+  if (!rangeHeader || typeof rangeHeader !== 'string') {
     return null
   }
-  const spec = rangeHeader.slice(6).trim()
-  if (!spec) return 'invalid'
+  const trimmed = rangeHeader.trim()
+  if (!trimmed.toLowerCase().startsWith('bytes=')) {
+    return null
+  }
+
+  const spec = trimmed.slice(6).trim()
+  if (!spec || spec.includes(',')) {
+    return 'invalid'
+  }
 
   const dashIndex = spec.indexOf('-')
   if (dashIndex === -1) return 'invalid'
@@ -54,14 +74,14 @@ export function parseHttpRange(rangeHeader: string, fileSize: number): RangeSpec
     return 'invalid'
   }
 
-  if (fileSize <= 0) {
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
     return 'invalid'
   }
 
   // Suffix range: bytes=-500 (meaning last 500 bytes)
   if (startStr === '') {
-    const suffixLength = parseInt(endStr, 10)
-    if (isNaN(suffixLength) || suffixLength <= 0) return 'invalid'
+    const suffixLength = parseStrictSafeInt(endStr)
+    if (suffixLength === null || suffixLength <= 0) return 'invalid'
     const actualSuffix = Math.min(suffixLength, fileSize)
     return {
       start: fileSize - actualSuffix,
@@ -69,12 +89,11 @@ export function parseHttpRange(rangeHeader: string, fileSize: number): RangeSpec
     }
   }
 
-  const start = parseInt(startStr, 10)
-  if (isNaN(start) || start < 0) return 'invalid'
+  const start = parseStrictSafeInt(startStr)
+  if (start === null || start >= fileSize) return 'invalid'
 
   // Open-ended range: bytes=1000-
   if (endStr === '') {
-    if (start >= fileSize) return 'invalid'
     return {
       start,
       end: fileSize - 1
@@ -82,9 +101,8 @@ export function parseHttpRange(rangeHeader: string, fileSize: number): RangeSpec
   }
 
   // Explicit bounded range: bytes=0-499
-  const end = parseInt(endStr, 10)
-  if (isNaN(end) || end < start) return 'invalid'
-  if (start >= fileSize) return 'invalid'
+  const end = parseStrictSafeInt(endStr)
+  if (end === null || end < start) return 'invalid'
 
   return {
     start,
@@ -92,148 +110,152 @@ export function parseHttpRange(rangeHeader: string, fileSize: number): RangeSpec
   }
 }
 
-const authorizedPaths = new Set<string>()
-
-/**
- * Authorize an individual path (e.g., when picked via open file dialog or drag-and-drop).
- */
 export function authorizeMediaPath(targetPath: string): void {
-  if (!targetPath) return
-  try {
-    const normalized = path.resolve(targetPath).toLowerCase()
-    authorizedPaths.add(normalized)
-  } catch {}
+  fileAccessRegistry.authorizeMediaFile(targetPath)
+}
+
+export function isPathAuthorized(targetPath: string): boolean {
+  return fileAccessRegistry.resolveAuthorizedProtocolFile(targetPath, store.getAuthorizationContext()) !== null
 }
 
 /**
- * Check if the target file path is authorized to be streamed through media://
+ * Wraps a Node fs.ReadStream into a backpressure-aware Web ReadableStream
+ * that pauses when downstream buffers fill and destroys the underlying FD
+ * immediately on stream cancel or request abort.
  */
-export function isPathAuthorized(targetPath: string): boolean {
-  if (!targetPath) return false
-  try {
-    const normalized = path.resolve(targetPath).toLowerCase()
+export function createWebStreamFromNode(
+  nodeStream: fs.ReadStream,
+  abortSignal?: AbortSignal
+): ReadableStream<Uint8Array> {
+  let closed = false
 
-    if (authorizedPaths.has(normalized)) {
-      return true
-    }
-
-    // Allow SidPlayer cache / temp directory
-    try {
-      const tempCache = path.resolve(app.getPath('temp'), 'SidPlayer').toLowerCase()
-      if (normalized.startsWith(tempCache)) return true
-    } catch {}
-
-    // Allow user data directory (e.g. thumbnails)
-    try {
-      const userData = path.resolve(app.getPath('userData')).toLowerCase()
-      if (normalized.startsWith(userData)) return true
-    } catch {}
-
-    // Allow pictures directory (screenshots/GIFs)
-    try {
-      const picDir = path.resolve(app.getPath('pictures'), 'SidPlayer').toLowerCase()
-      if (normalized.startsWith(picDir)) return true
-    } catch {}
-
-    // Allow any registered video or subtitle in database
-    const videos = store.getVideos()
-    for (const v of videos) {
-      if (path.resolve(v.path).toLowerCase() === normalized) {
-        return true
-      }
-      if (v.subtitles) {
-        for (const sub of v.subtitles) {
-          if (sub.path && path.resolve(sub.path).toLowerCase() === normalized) {
-            return true
-          }
-        }
+  const destroyStream = () => {
+    if (!closed) {
+      closed = true
+      if (!nodeStream.destroyed) {
+        nodeStream.destroy()
       }
     }
-
-    // Allow files within watched folders
-    const watched = store.getSettings().watchedFolders || []
-    for (const folder of watched) {
-      const folderNorm = path.resolve(folder).toLowerCase()
-      if (normalized.startsWith(folderNorm)) {
-        return true
-      }
-    }
-  } catch (err) {
-    console.warn('Error verifying path authorization:', err)
   }
 
-  return false
-}
-
-function createWebStreamFromNode(nodeStream: fs.ReadStream): ReadableStream {
-  return new ReadableStream({
+  return new ReadableStream<Uint8Array>({
     start(controller) {
-      nodeStream.on('data', (chunk) => {
+      const onAbort = () => {
+        destroyStream()
         try {
-          controller.enqueue(chunk)
+          controller.close()
+        } catch {}
+      }
+
+      if (abortSignal) {
+        if (abortSignal.aborted) {
+          onAbort()
+          return
+        }
+        abortSignal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      nodeStream.on('data', (chunk: Buffer | string) => {
+        if (closed) return
+        try {
+          const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+          controller.enqueue(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+            nodeStream.pause()
+          }
         } catch {
-          nodeStream.destroy()
+          destroyStream()
         }
       })
+
       nodeStream.on('end', () => {
+        closed = true
+        abortSignal?.removeEventListener('abort', onAbort)
         try {
           controller.close()
         } catch {}
       })
+
       nodeStream.on('error', (err) => {
+        closed = true
+        abortSignal?.removeEventListener('abort', onAbort)
         try {
           controller.error(err)
         } catch {}
       })
     },
+    pull() {
+      if (!closed && nodeStream.isPaused()) {
+        nodeStream.resume()
+      }
+    },
     cancel() {
-      nodeStream.destroy()
+      destroyStream()
     }
   })
 }
 
-export function registerMediaProtocol(): void {
+export function registerMediaProtocol(getPlayablePathByVideoId?: (videoId: string) => string | null): void {
   protocol.handle('media', async (request) => {
     try {
-      const url = new URL(request.url)
-      let targetPath = url.searchParams.get('path')
+      const method = (request.method || 'GET').toUpperCase()
+      if (method !== 'GET' && method !== 'HEAD') {
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: { Allow: 'GET, HEAD' }
+        })
+      }
 
-      if (!targetPath) {
-        let p = decodeURIComponent(url.pathname)
-        if (process.platform === 'win32' && p.startsWith('/')) {
-          p = p.slice(1)
+      const url = new URL(request.url)
+      let targetPath: string | null = null
+
+      // Support opaque video ID URLs: media://video/<videoId>
+      if (url.hostname === 'video') {
+        const videoId = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+        if (videoId && getPlayablePathByVideoId) {
+          targetPath = getPlayablePathByVideoId(videoId)
+        } else if (videoId) {
+          const v = store.getVideo(videoId)
+          targetPath = v?.path ?? null
         }
-        targetPath = p
+      } else {
+        targetPath = url.searchParams.get('path')
+        if (!targetPath) {
+          let p = decodeURIComponent(url.pathname)
+          if (process.platform === 'win32' && p.startsWith('/')) {
+            p = p.slice(1)
+          }
+          targetPath = p
+        }
       }
 
       if (!targetPath) {
         return new Response('File Not Found', { status: 404 })
       }
 
-      const resolvedPath = path.resolve(targetPath)
+      const authResult = fileAccessRegistry.resolveAuthorizedProtocolFile(
+        targetPath,
+        store.getAuthorizationContext()
+      )
 
-      // Path authorization check
-      if (!isPathAuthorized(resolvedPath)) {
-        console.warn(`[Security] Blocked unauthorized media:// request for: ${resolvedPath}`)
+      if (!authResult) {
+        console.warn('[Security] Blocked unauthorized media:// request')
         return new Response('Forbidden: Access to requested path is not authorized', { status: 403 })
       }
 
-      if (!fs.existsSync(resolvedPath)) {
-        return new Response('File Not Found', { status: 404 })
-      }
-
-      const stat = fs.statSync(resolvedPath)
+      const { canonicalPath, stat } = authResult
       const fileSize = stat.size
-      const ext = path.extname(resolvedPath).toLowerCase()
+      const ext = path.extname(canonicalPath).toLowerCase()
       const contentType = MIME_TYPES[ext] || 'application/octet-stream'
 
       if (fileSize === 0) {
-        return new Response(new Uint8Array(0), {
+        return new Response(method === 'HEAD' ? null : new Uint8Array(0), {
           status: 200,
           headers: {
             'Content-Length': '0',
             'Content-Type': contentType,
-            'Accept-Ranges': 'bytes'
+            'Accept-Ranges': 'bytes',
+            'X-Content-Type-Options': 'nosniff'
           }
         })
       }
@@ -244,11 +266,12 @@ export function registerMediaProtocol(): void {
         const range = parseHttpRange(rangeHeader, fileSize)
 
         if (range === 'invalid') {
-          return new Response('Requested Range Not Satisfiable', {
+          return new Response(method === 'HEAD' ? null : 'Requested Range Not Satisfiable', {
             status: 416,
             headers: {
               'Content-Range': `bytes */${fileSize}`,
-              'Accept-Ranges': 'bytes'
+              'Accept-Ranges': 'bytes',
+              'X-Content-Type-Options': 'nosniff'
             }
           })
         }
@@ -256,8 +279,22 @@ export function registerMediaProtocol(): void {
         if (range) {
           const { start, end } = range
           const chunkSize = end - start + 1
-          const nodeStream = fs.createReadStream(resolvedPath, { start, end })
-          const webStream = createWebStreamFromNode(nodeStream)
+
+          if (method === 'HEAD') {
+            return new Response(null, {
+              status: 206,
+              headers: {
+                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Length': chunkSize.toString(),
+                'Content-Type': contentType,
+                'X-Content-Type-Options': 'nosniff'
+              }
+            })
+          }
+
+          const nodeStream = fs.createReadStream(canonicalPath, { start, end })
+          const webStream = createWebStreamFromNode(nodeStream, request.signal)
 
           return new Response(webStream, {
             status: 206,
@@ -265,27 +302,40 @@ export function registerMediaProtocol(): void {
               'Content-Range': `bytes ${start}-${end}/${fileSize}`,
               'Accept-Ranges': 'bytes',
               'Content-Length': chunkSize.toString(),
-              'Content-Type': contentType
+              'Content-Type': contentType,
+              'X-Content-Type-Options': 'nosniff'
             }
           })
         }
       }
 
-      // Full content delivery
-      const nodeStream = fs.createReadStream(resolvedPath)
-      const webStream = createWebStreamFromNode(nodeStream)
+      if (method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'Content-Length': fileSize.toString(),
+            'Content-Type': contentType,
+            'Accept-Ranges': 'bytes',
+            'X-Content-Type-Options': 'nosniff'
+          }
+        })
+      }
+
+      const nodeStream = fs.createReadStream(canonicalPath)
+      const webStream = createWebStreamFromNode(nodeStream, request.signal)
 
       return new Response(webStream, {
         status: 200,
         headers: {
           'Content-Length': fileSize.toString(),
           'Content-Type': contentType,
-          'Accept-Ranges': 'bytes'
+          'Accept-Ranges': 'bytes',
+          'X-Content-Type-Options': 'nosniff'
         }
       })
     } catch (err: any) {
       console.error('Media protocol error:', err)
-      return new Response('Internal Server Error: ' + (err?.message || 'Unknown error'), { status: 500 })
+      return new Response('Internal Server Error', { status: 500 })
     }
   })
 }

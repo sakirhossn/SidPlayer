@@ -1,11 +1,21 @@
 import { app } from 'electron'
-import { spawn, ChildProcess } from 'child_process'
-import path from 'path'
-import fs from 'fs'
-import crypto from 'crypto'
-import { VideoItem, PrepareMediaResult, PrepareMediaProgress } from '../shared/types'
+import { ChildProcess } from 'node:child_process'
+import path from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
+import crypto from 'node:crypto'
+import { VideoItem, PrepareMediaResult, PrepareMediaProgress, CacheStats } from '../shared/types'
 export { findFfmpeg } from './binaries'
-import { findFfmpeg } from './binaries'
+import { requireFfmpeg, spawnTrackedMediaProcess } from './binaries'
+import { canonicalizeExistingFile } from './security'
+
+const DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
+const MAX_STDERR_CHARS = 32_768
+const REMUX_TIMEOUT_MS = 10 * 60_000
+const TRANSCODE_TIMEOUT_MS = 60 * 60_000
+const AUDIO_SWITCH_TIMEOUT_MS = 10 * 60_000
+const GIF_TIMEOUT_MS = 90_000
+const MAX_GIF_DURATION_SEC = 15
 
 export function isDirectlyPlayable(video: VideoItem): boolean {
   const ext = path.extname(video.path).toLowerCase()
@@ -13,7 +23,6 @@ export function isDirectlyPlayable(video: VideoItem): boolean {
   const videoCodec = (video.videoCodec || '').toLowerCase()
   const audioCodec = (video.audioCodec || '').toLowerCase()
 
-  // Incompatible containers for Chromium HTML5 <video>
   if (
     format.includes('mpegts') ||
     ext === '.ts' ||
@@ -25,18 +34,18 @@ export function isDirectlyPlayable(video: VideoItem): boolean {
     ext === '.flv' ||
     format.includes('asf') ||
     ext === '.wmv' ||
-    ext === '.wma'
+    ext === '.wma' ||
+    ext === '.vob' ||
+    ext === '.3gp'
   ) {
     return false
   }
 
-  // Incompatible audio codecs for standard Chromium build
   const unsupportedAudio = ['ac3', 'eac3', 'dts', 'truehd', 'wma', 'wmav2', 'mlp']
   if (unsupportedAudio.some((a) => audioCodec.includes(a))) {
     return false
   }
 
-  // Incompatible video codecs (Note: HEVC will try direct or remux first, then transcode if OS lacks decoder)
   const unsupportedVideo = ['mpeg2video', 'mpeg1video', 'wmv3', 'vc1', 'msmpeg4', 'dvvideo', 'rv40']
   if (unsupportedVideo.some((v) => videoCodec.includes(v))) {
     return false
@@ -45,16 +54,233 @@ export function isDirectlyPlayable(video: VideoItem): boolean {
   return true
 }
 
-const activeTransmuxProcesses = new Map<string, ChildProcess>()
-
-export function cancelTransmux(videoId: string): void {
-  const proc = activeTransmuxProcesses.get(videoId)
-  if (proc) {
-    try {
-      proc.kill('SIGKILL')
-    } catch {}
-    activeTransmuxProcesses.delete(videoId)
+function getCacheDir(): string {
+  const tempBase = typeof app !== 'undefined' && app?.getPath ? app.getPath('temp') : os.tmpdir()
+  const dir = path.join(tempBase, 'SidPlayer', 'cache')
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true })
   }
+  return dir
+}
+
+function getThumbDir(): string {
+  const userData = typeof app !== 'undefined' && app?.getPath ? app.getPath('userData') : process.cwd()
+  return path.join(userData, 'thumbnails')
+}
+
+function getSubCacheDir(): string {
+  const tempBase = typeof app !== 'undefined' && app?.getPath ? app.getPath('temp') : os.tmpdir()
+  return path.join(tempBase, 'SidPlayer', 'subtitles')
+}
+
+function getDirStats(dirPath: string): { bytes: number; count: number } {
+  if (!fs.existsSync(dirPath)) return { bytes: 0, count: 0 }
+  let bytes = 0
+  let count = 0
+  const walk = (d: string) => {
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = path.join(d, entry.name)
+      try {
+        if (entry.isDirectory()) {
+          walk(full)
+        } else if (entry.isFile()) {
+          bytes += fs.statSync(full).size
+          count++
+        }
+      } catch {}
+    }
+  }
+  walk(dirPath)
+  return { bytes, count }
+}
+
+export function getCacheStats(): CacheStats {
+  const transmux = getDirStats(getCacheDir())
+  const thumbs = getDirStats(getThumbDir())
+  const subs = getDirStats(getSubCacheDir())
+  return {
+    totalBytes: transmux.bytes + thumbs.bytes + subs.bytes,
+    fileCount: transmux.count + thumbs.count + subs.count,
+    maxBytes: DEFAULT_MAX_CACHE_BYTES,
+    transmuxBytes: transmux.bytes,
+    thumbnailBytes: thumbs.bytes,
+    subtitleBytes: subs.bytes
+  }
+}
+
+export function clearMediaCache(scope: 'all' | 'transmux' | 'thumbnails' | 'subtitles' = 'all'): CacheStats {
+  const dirs: string[] = []
+  if (scope === 'all' || scope === 'transmux') dirs.push(getCacheDir())
+  if (scope === 'all' || scope === 'thumbnails') dirs.push(getThumbDir())
+  if (scope === 'all' || scope === 'subtitles') dirs.push(getSubCacheDir())
+
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue
+    const walkDelete = (d: string) => {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(d, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const full = path.join(d, entry.name)
+        if (activeTempFiles.has(full)) continue
+        try {
+          if (entry.isDirectory()) {
+            walkDelete(full)
+            try {
+              fs.rmdirSync(full)
+            } catch {}
+          } else if (entry.isFile()) {
+            fs.unlinkSync(full)
+          }
+        } catch {}
+      }
+    }
+    walkDelete(dir)
+  }
+
+  return getCacheStats()
+}
+
+export function enforceCacheQuota(maxBytes = DEFAULT_MAX_CACHE_BYTES): void {
+  const cacheDir = getCacheDir()
+  if (!fs.existsSync(cacheDir)) return
+
+  const files: Array<{ path: string; size: number; atimeMs: number }> = []
+  let total = 0
+
+  try {
+    for (const entry of fs.readdirSync(cacheDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const full = path.join(cacheDir, entry.name)
+      if (activeTempFiles.has(full)) continue
+      try {
+        const stat = fs.statSync(full)
+        // Remove orphaned temp files older than 1 hour
+        if (entry.name.includes('.tmp_') && Date.now() - stat.mtimeMs > 3_600_000) {
+          fs.unlinkSync(full)
+          continue
+        }
+        total += stat.size
+        files.push({ path: full, size: stat.size, atimeMs: stat.atimeMs || stat.mtimeMs })
+      } catch {}
+    }
+  } catch {
+    return
+  }
+
+  if (total <= maxBytes) return
+
+  const targetBytes = Math.floor(maxBytes * 0.85)
+  files.sort((a, b) => a.atimeMs - b.atimeMs)
+
+  for (const f of files) {
+    if (total <= targetBytes) break
+    try {
+      fs.unlinkSync(f.path)
+      total -= f.size
+    } catch {}
+  }
+}
+
+const activeTransmuxProcesses = new Map<string, ChildProcess>()
+const inFlightPrepareJobs = new Map<string, Promise<PrepareMediaResult>>()
+const inFlightAudioJobs = new Map<string, Promise<string>>()
+const activeTempFiles = new Set<string>()
+
+export async function cancelTransmux(videoId: string): Promise<void> {
+  const proc = activeTransmuxProcesses.get(videoId)
+  if (!proc) return
+  activeTransmuxProcesses.delete(videoId)
+
+  await new Promise<void>((resolve) => {
+    let settled = false
+    const done = () => {
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    }
+    proc.once('close', done)
+    proc.once('error', done)
+    try {
+      if (!proc.killed) {
+        proc.kill('SIGKILL')
+      } else {
+        done()
+      }
+    } catch {
+      done()
+    }
+    setTimeout(done, 1500)
+  })
+}
+
+function appendBoundedStderr(buf: string, chunk: string): string {
+  const next = buf + chunk
+  return next.length > MAX_STDERR_CHARS ? next.slice(-MAX_STDERR_CHARS) : next
+}
+
+function cleanupFileQuietly(filePath: string): void {
+  activeTempFiles.delete(filePath)
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+  } catch {}
+}
+
+function promoteAtomicTempFile(tempPath: string, targetPath: string): void {
+  if (!fs.existsSync(tempPath) || fs.statSync(tempPath).size <= 1024) {
+    throw new Error('FFmpeg produced an empty or invalid output file')
+  }
+  const stagedBackup = `${targetPath}.old_${process.pid}_${crypto.randomUUID()}`
+  const hadExisting = fs.existsSync(targetPath)
+  try {
+    if (hadExisting) {
+      fs.renameSync(targetPath, stagedBackup)
+    }
+    fs.renameSync(tempPath, targetPath)
+    if (hadExisting && fs.existsSync(stagedBackup)) {
+      fs.unlinkSync(stagedBackup)
+    }
+  } catch (err) {
+    if (hadExisting && !fs.existsSync(targetPath) && fs.existsSync(stagedBackup)) {
+      try {
+        fs.renameSync(stagedBackup, targetPath)
+      } catch {}
+    }
+    throw err
+  }
+}
+
+export function buildAudioSwitchArgs(
+  inputPath: string,
+  audioTrackIndex: number,
+  outputPath: string,
+  transcodeToAac: boolean
+): string[] {
+  const args = [
+    '-protocol_whitelist', 'file,pipe',
+    '-y',
+    '-i', inputPath,
+    '-map', '0:v:0?',
+    '-map', `0:a:${audioTrackIndex}`,
+    '-c:v', 'copy'
+  ]
+  if (transcodeToAac) {
+    args.push('-c:a', 'aac', '-b:a', '192k')
+  } else {
+    args.push('-c:a', 'copy')
+  }
+  args.push('-f', 'mp4', '-movflags', '+faststart', outputPath)
+  return args
 }
 
 export async function preparePlayableMedia(
@@ -63,26 +289,24 @@ export async function preparePlayableMedia(
   forceTranscode = false,
   onProgress?: (progress: PrepareMediaProgress) => void
 ): Promise<PrepareMediaResult> {
-  const cacheDir = path.join(app.getPath('temp'), 'SidPlayer', 'cache')
-  if (!fs.existsSync(cacheDir)) {
-    fs.mkdirSync(cacheDir, { recursive: true })
+  const canon = canonicalizeExistingFile(video.path)
+  if (!canon) {
+    return {
+      ready: false,
+      playablePath: video.path,
+      isOptimized: false,
+      error: 'Media file does not exist or is not accessible.'
+    }
   }
 
-  // Hash based on path + file stats to verify cache validity
-  let statSize = video.size
-  let statMtime = video.dateModified
-  try {
-    if (fs.existsSync(video.path)) {
-      const stat = fs.statSync(video.path)
-      statSize = stat.size
-      statMtime = stat.mtimeMs
-    }
-  } catch {}
+  const cacheDir = getCacheDir()
+  const statSize = canon.stat.size
+  const statMtime = canon.stat.mtimeMs
 
   const videoCodec = (video.videoCodec || '').toLowerCase()
   const audioCodec = (video.audioCodec || '').toLowerCase()
   const format = (video.format || '').toLowerCase()
-  const ext = path.extname(video.path).toLowerCase()
+  const ext = path.extname(canon.canonicalPath).toLowerCase()
   const isMpegTs = format.includes('mpegts') || ext === '.ts' || ext === '.m2ts'
   const isHEVC = videoCodec.includes('hevc') || videoCodec.includes('h265')
 
@@ -91,40 +315,58 @@ export async function preparePlayableMedia(
   const shouldTranscodeVideo = forceTranscode || (forceRemux && isHEVC) || !canCopyVideo
 
   const cacheKey = crypto
-    .createHash('md5')
-    .update(`${video.path}_${statSize}_${statMtime}_${shouldTranscodeVideo ? 'h264' : 'copy'}`)
+    .createHash('sha256')
+    .update(`${canon.canonicalPath}_${statSize}_${statMtime}_${shouldTranscodeVideo ? 'h264' : 'copy'}`)
     .digest('hex')
+    .slice(0, 32)
   const cachedFilePath = path.join(cacheDir, `${cacheKey}.mp4`)
-  const tempFilePath = path.join(cacheDir, `${cacheKey}.temp.mp4`)
 
-  // Check if already cached
   if (!forceRemux && !forceTranscode && fs.existsSync(cachedFilePath)) {
     const cachedStat = fs.statSync(cachedFilePath)
     if (cachedStat.size > 1024) {
       return {
         ready: true,
         playablePath: cachedFilePath,
-        isOptimized: true
+        isOptimized: true,
+        mode: shouldTranscodeVideo ? 'transcode' : 'remux'
       }
     }
   }
 
-  // If directly playable and not forced, return original path
   if (!forceRemux && !forceTranscode && isDirectlyPlayable(video)) {
     return {
       ready: true,
-      playablePath: video.path,
-      isOptimized: false
+      playablePath: canon.canonicalPath,
+      isOptimized: false,
+      mode: 'direct'
     }
   }
 
-  // Needs remuxing or transcoding
-  return new Promise((resolve) => {
-    cancelTransmux(video.id)
+  const existingJob = inFlightPrepareJobs.get(cacheKey)
+  if (existingJob && !forceRemux && !forceTranscode) {
+    return existingJob
+  }
 
-    const ffmpegPath = findFfmpeg()
+  const jobPromise = (async (): Promise<PrepareMediaResult> => {
+    await cancelTransmux(video.id)
+
+    let ffmpegPath: string
+    try {
+      ffmpegPath = requireFfmpeg()
+    } catch (err: any) {
+      return {
+        ready: false,
+        playablePath: canon.canonicalPath,
+        isOptimized: false,
+        error: err.message
+      }
+    }
+
+    const tempFilePath = path.join(cacheDir, `${cacheKey}.tmp_${process.pid}_${crypto.randomUUID()}.mp4`)
+    activeTempFiles.add(tempFilePath)
+
     const is4K = (video.width && video.width >= 3840) || (video.height && video.height >= 2160)
-    const args: string[] = ['-y', '-i', video.path]
+    const args: string[] = ['-protocol_whitelist', 'file,pipe', '-y', '-i', canon.canonicalPath]
 
     if (!shouldTranscodeVideo && canCopyVideo) {
       args.push('-c:v', 'copy')
@@ -132,7 +374,6 @@ export async function preparePlayableMedia(
       args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20')
     }
 
-    // Determine Audio Copy or Transcode
     const copyableAudioCodecs = ['aac', 'mp3', 'opus', 'flac']
     const canCopyAudio = copyableAudioCodecs.some((a) => audioCodec.includes(a))
 
@@ -146,14 +387,13 @@ export async function preparePlayableMedia(
       args.push('-c:a', 'aac', '-b:a', '192k')
     }
 
-    // Output faststart MP4
     args.push('-f', 'mp4', '-movflags', '+faststart', tempFilePath)
 
     const initialStatus = shouldTranscodeVideo
       ? is4K
-        ? 'Transcoding 4K HEVC video to H.264 (Press Esc to cancel)...'
+        ? 'Transcoding 4K video to H.264 (may take time and temporary disk space)...'
         : 'Transcoding video to H.264...'
-      : 'Optimizing container for instant playback...'
+      : 'Remuxing container to MP4 for playback...'
 
     onProgress?.({
       videoId: video.id,
@@ -161,197 +401,231 @@ export async function preparePlayableMedia(
       status: initialStatus
     })
 
-    const proc = spawn(ffmpegPath, args)
-    activeTransmuxProcesses.set(video.id, proc)
+    return await new Promise<PrepareMediaResult>((resolve) => {
+      const proc = spawnTrackedMediaProcess(ffmpegPath, args)
+      activeTransmuxProcesses.set(video.id, proc)
+      proc.stdout?.resume()
 
-    let stderrBuffer = ''
-
-    proc.stderr.on('data', (data: Buffer) => {
-      const text = data.toString()
-      stderrBuffer += text
-
-      const match = text.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d+)/)
-      if (match && video.duration > 0) {
-        const hours = parseFloat(match[1])
-        const minutes = parseFloat(match[2])
-        const seconds = parseFloat(match[3])
-        const currentSecs = hours * 3600 + minutes * 60 + seconds
-        const pct = Math.min(99, Math.max(1, Math.round((currentSecs / video.duration) * 100)))
-
-        const statusMsg = shouldTranscodeVideo
-          ? is4K
-            ? `Transcoding 4K HEVC to H.264 (${pct}%)... Press Esc to cancel`
-            : `Transcoding video (${pct}%)...`
-          : `Remuxing ${format.toUpperCase() || 'video'} to MP4 (${pct}%)...`
-
-        onProgress?.({
-          videoId: video.id,
-          percent: pct,
-          status: statusMsg
-        })
-      }
-    })
-
-    proc.on('error', (err) => {
-      activeTransmuxProcesses.delete(video.id)
-      console.error('Transmux process error:', err)
-      resolve({
-        ready: false,
-        playablePath: video.path,
-        isOptimized: false,
-        error: err.message
-      })
-    })
-
-    proc.on('close', (code) => {
-      activeTransmuxProcesses.delete(video.id)
-
-      if (code === 0 && fs.existsSync(tempFilePath)) {
+      let stderrBuffer = ''
+      let timedOut = false
+      const timeoutMs = shouldTranscodeVideo ? TRANSCODE_TIMEOUT_MS : REMUX_TIMEOUT_MS
+      const timer = setTimeout(() => {
+        timedOut = true
         try {
-          if (fs.existsSync(cachedFilePath)) {
-            fs.unlinkSync(cachedFilePath)
-          }
-          fs.renameSync(tempFilePath, cachedFilePath)
+          proc.kill('SIGKILL')
+        } catch {}
+      }, timeoutMs)
+
+      proc.stderr?.on('data', (data: Buffer) => {
+        const text = data.toString()
+        stderrBuffer = appendBoundedStderr(stderrBuffer, text)
+
+        const match = text.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d+)/)
+        if (match && video.duration > 0) {
+          const hours = parseFloat(match[1])
+          const minutes = parseFloat(match[2])
+          const seconds = parseFloat(match[3])
+          const currentSecs = hours * 3600 + minutes * 60 + seconds
+          const pct = Math.min(99, Math.max(1, Math.round((currentSecs / video.duration) * 100)))
+
+          const statusMsg = shouldTranscodeVideo
+            ? is4K
+              ? `Transcoding 4K video to H.264 (${pct}%)...`
+              : `Transcoding video (${pct}%)...`
+            : `Remuxing ${format.toUpperCase() || 'video'} to MP4 (${pct}%)...`
 
           onProgress?.({
             videoId: video.id,
-            percent: 100,
-            status: 'Ready'
+            percent: pct,
+            status: statusMsg
           })
-
-          resolve({
-            ready: true,
-            playablePath: cachedFilePath,
-            isOptimized: true
-          })
-          return
-        } catch (err: any) {
-          console.error('Failed to finalize cached file:', err)
         }
-      }
-
-      try {
-        if (fs.existsSync(tempFilePath)) {
-          fs.unlinkSync(tempFilePath)
-        }
-      } catch {}
-
-      resolve({
-        ready: false,
-        playablePath: video.path,
-        isOptimized: false,
-        error: `Process exited with code ${code}: ${stderrBuffer.slice(-300)}`
       })
+
+      proc.on('error', (err) => {
+        clearTimeout(timer)
+        activeTransmuxProcesses.delete(video.id)
+        cleanupFileQuietly(tempFilePath)
+        resolve({
+          ready: false,
+          playablePath: canon.canonicalPath,
+          isOptimized: false,
+          error: err.message
+        })
+      })
+
+      proc.on('close', (code) => {
+        clearTimeout(timer)
+        activeTransmuxProcesses.delete(video.id)
+
+        if (!timedOut && code === 0) {
+          try {
+            promoteAtomicTempFile(tempFilePath, cachedFilePath)
+            activeTempFiles.delete(tempFilePath)
+            enforceCacheQuota()
+
+            onProgress?.({
+              videoId: video.id,
+              percent: 100,
+              status: 'Ready'
+            })
+
+            resolve({
+              ready: true,
+              playablePath: cachedFilePath,
+              isOptimized: true,
+              mode: shouldTranscodeVideo ? 'transcode' : 'remux'
+            })
+            return
+          } catch (err: any) {
+            cleanupFileQuietly(tempFilePath)
+            resolve({
+              ready: false,
+              playablePath: canon.canonicalPath,
+              isOptimized: false,
+              error: err.message
+            })
+            return
+          }
+        }
+
+        cleanupFileQuietly(tempFilePath)
+        resolve({
+          ready: false,
+          playablePath: canon.canonicalPath,
+          isOptimized: false,
+          error: timedOut
+            ? 'Media preparation timed out'
+            : `Process exited with code ${code}: ${stderrBuffer.slice(-300)}`
+        })
+      })
+    })
+  })()
+
+  inFlightPrepareJobs.set(cacheKey, jobPromise)
+  try {
+    return await jobPromise
+  } finally {
+    inFlightPrepareJobs.delete(cacheKey)
+  }
+}
+
+function runFfmpegJob(
+  ffmpegPath: string,
+  args: string[],
+  timeoutMs: number,
+  jobKey?: string
+): Promise<{ code: number | null; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    const proc = spawnTrackedMediaProcess(ffmpegPath, args)
+    if (jobKey) {
+      activeTransmuxProcesses.set(jobKey, proc)
+    }
+    proc.stdout?.resume()
+
+    let stderr = ''
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        proc.kill('SIGKILL')
+      } catch {}
+    }, timeoutMs)
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderr = appendBoundedStderr(stderr, chunk.toString())
+    })
+
+    proc.on('close', (code) => {
+      clearTimeout(timer)
+      if (jobKey) activeTransmuxProcesses.delete(jobKey)
+      resolve({ code, stderr, timedOut })
+    })
+
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      if (jobKey) activeTransmuxProcesses.delete(jobKey)
+      reject(err)
     })
   })
 }
 
 export async function switchAudioTrack(video: VideoItem, audioTrackIndex: number): Promise<string> {
-  const cacheDir = path.join(app.getPath('temp'), 'SidPlayer', 'cache')
-  if (!fs.existsSync(cacheDir)) {
-    fs.mkdirSync(cacheDir, { recursive: true })
+  if (!Number.isInteger(audioTrackIndex) || audioTrackIndex < 0 || audioTrackIndex > 64) {
+    throw new Error('Invalid audio track index')
   }
 
+  const canon = canonicalizeExistingFile(video.path)
+  if (!canon) {
+    throw new Error('Media file does not exist or is not accessible')
+  }
+
+  const cacheDir = getCacheDir()
   const cacheKey = crypto
-    .createHash('md5')
-    .update(`${video.path}_${video.size}_a${audioTrackIndex}`)
+    .createHash('sha256')
+    .update(`${canon.canonicalPath}_${canon.stat.size}_${canon.stat.mtimeMs}_a${audioTrackIndex}_mp4`)
     .digest('hex')
+    .slice(0, 32)
   const cachedPath = path.join(cacheDir, `${cacheKey}.mp4`)
 
   if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 1024) {
     return cachedPath
   }
 
-  const tempPath = `${cachedPath}.tmp_${Date.now()}`
+  const existing = inFlightAudioJobs.get(cacheKey)
+  if (existing) {
+    return existing
+  }
 
-  return new Promise((resolve, reject) => {
-    const ffmpegPath = findFfmpeg()
-    const args = [
-      '-y',
-      '-i',
-      video.path,
-      '-map',
-      '0:v:0',
-      '-map',
-      `0:a:${audioTrackIndex}`,
-      '-c:v',
-      'copy',
-      '-c:a',
-      'copy',
-      '-movflags',
-      '+faststart',
-      tempPath
-    ]
+  const job = (async (): Promise<string> => {
+    const ffmpegPath = requireFfmpeg()
+    const processKey = `audio_${video.id}`
+    await cancelTransmux(processKey)
 
-    const cleanupTemp = () => {
-      try {
-        if (fs.existsSync(tempPath)) {
-          fs.unlinkSync(tempPath)
-        }
-      } catch {}
+    const tempCopyPath = `${cachedPath}.tmp_${process.pid}_${crypto.randomUUID()}.mp4`
+    activeTempFiles.add(tempCopyPath)
+
+    try {
+      const copyArgs = buildAudioSwitchArgs(canon.canonicalPath, audioTrackIndex, tempCopyPath, false)
+      const res1 = await runFfmpegJob(ffmpegPath, copyArgs, AUDIO_SWITCH_TIMEOUT_MS, processKey)
+      if (!res1.timedOut && res1.code === 0 && fs.existsSync(tempCopyPath) && fs.statSync(tempCopyPath).size > 1024) {
+        promoteAtomicTempFile(tempCopyPath, cachedPath)
+        activeTempFiles.delete(tempCopyPath)
+        enforceCacheQuota()
+        return cachedPath
+      }
+    } finally {
+      cleanupFileQuietly(tempCopyPath)
     }
 
-    const proc = spawn(ffmpegPath, args)
-    proc.on('close', (code) => {
-      if (code === 0 && fs.existsSync(tempPath) && fs.statSync(tempPath).size > 1024) {
-        try {
-          fs.renameSync(tempPath, cachedPath)
-          resolve(cachedPath)
-          return
-        } catch (err: any) {
-          cleanupTemp()
-          reject(err)
-          return
-        }
+    const tempAacPath = `${cachedPath}.tmp_${process.pid}_${crypto.randomUUID()}.mp4`
+    activeTempFiles.add(tempAacPath)
+
+    try {
+      const fallbackArgs = buildAudioSwitchArgs(canon.canonicalPath, audioTrackIndex, tempAacPath, true)
+      const res2 = await runFfmpegJob(ffmpegPath, fallbackArgs, AUDIO_SWITCH_TIMEOUT_MS, processKey)
+      if (!res2.timedOut && res2.code === 0 && fs.existsSync(tempAacPath) && fs.statSync(tempAacPath).size > 1024) {
+        promoteAtomicTempFile(tempAacPath, cachedPath)
+        activeTempFiles.delete(tempAacPath)
+        enforceCacheQuota()
+        return cachedPath
       }
+      throw new Error(
+        res2.timedOut
+          ? 'Audio track switch timed out'
+          : `Failed to switch audio track (code ${res2.code}): ${res2.stderr.slice(-240)}`
+      )
+    } finally {
+      cleanupFileQuietly(tempAacPath)
+    }
+  })()
 
-      cleanupTemp()
-
-      // Fallback to transcoding audio to AAC if direct copy fails
-      const fallbackArgs = [
-        '-y',
-        '-i',
-        video.path,
-        '-map',
-        '0:v:0',
-        '-map',
-        `0:a:${audioTrackIndex}`,
-        '-c:v',
-        'copy',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-movflags',
-        '+faststart',
-        tempPath
-      ]
-      const proc2 = spawn(ffmpegPath, fallbackArgs)
-      proc2.on('close', (code2) => {
-        if (code2 === 0 && fs.existsSync(tempPath) && fs.statSync(tempPath).size > 1024) {
-          try {
-            fs.renameSync(tempPath, cachedPath)
-            resolve(cachedPath)
-            return
-          } catch (err: any) {
-            cleanupTemp()
-            reject(err)
-            return
-          }
-        }
-        cleanupTemp()
-        reject(new Error(`Failed to switch audio track: code ${code2}`))
-      })
-      proc2.on('error', (err) => {
-        cleanupTemp()
-        reject(err)
-      })
-    })
-    proc.on('error', (err) => {
-      cleanupTemp()
-      reject(err)
-    })
-  })
+  inFlightAudioJobs.set(cacheKey, job)
+  try {
+    return await job
+  } finally {
+    inFlightAudioJobs.delete(cacheKey)
+  }
 }
 
 export async function captureGifSegment(
@@ -360,41 +634,59 @@ export async function captureGifSegment(
   endSec: number,
   targetDir?: string
 ): Promise<{ success: boolean; filePath?: string; error?: string }> {
+  let tempOutPath = ''
   try {
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0 || endSec <= startSec) {
+      return { success: false, error: 'Invalid A-B segment timestamps' }
+    }
+    const duration = endSec - startSec
+    if (duration > MAX_GIF_DURATION_SEC) {
+      return {
+        success: false,
+        error: `GIF segment exceeds maximum duration of ${MAX_GIF_DURATION_SEC}s (selected ${duration.toFixed(1)}s)`
+      }
+    }
+
+    const canon = canonicalizeExistingFile(videoPath)
+    if (!canon) {
+      return { success: false, error: 'Source video file not found' }
+    }
+
+    const ffmpegPath = requireFfmpeg()
     const destDir = targetDir || path.join(app.getPath('pictures'), 'SidPlayer')
     if (!fs.existsSync(destDir)) {
       fs.mkdirSync(destDir, { recursive: true })
     }
+
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
     const outPath = path.join(destDir, `segment_${timestamp}.gif`)
-    const duration = Math.max(0.5, endSec - startSec)
+    tempOutPath = path.join(destDir, `segment_${timestamp}.tmp_${process.pid}_${crypto.randomUUID()}.gif`)
+    activeTempFiles.add(tempOutPath)
 
-    const ffmpegPath = findFfmpeg()
     const args = [
+      '-protocol_whitelist', 'file,pipe',
       '-y',
-      '-ss',
-      startSec.toString(),
-      '-t',
-      duration.toString(),
-      '-i',
-      videoPath,
-      '-vf',
-      'fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
-      outPath
+      '-ss', startSec.toFixed(3),
+      '-t', Math.max(0.5, duration).toFixed(3),
+      '-i', canon.canonicalPath,
+      '-vf', 'fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
+      '-f', 'gif',
+      tempOutPath
     ]
 
-    return new Promise((resolve) => {
-      const proc = spawn(ffmpegPath, args)
-      proc.on('close', (code) => {
-        if (code === 0 && fs.existsSync(outPath)) {
-          resolve({ success: true, filePath: outPath })
-        } else {
-          resolve({ success: false, error: `GIF export failed with code ${code}` })
-        }
-      })
-      proc.on('error', (err) => resolve({ success: false, error: err.message }))
-    })
+    const res = await runFfmpegJob(ffmpegPath, args, GIF_TIMEOUT_MS)
+    if (!res.timedOut && res.code === 0 && fs.existsSync(tempOutPath) && fs.statSync(tempOutPath).size > 0) {
+      fs.renameSync(tempOutPath, outPath)
+      activeTempFiles.delete(tempOutPath)
+      return { success: true, filePath: outPath }
+    }
+    cleanupFileQuietly(tempOutPath)
+    return {
+      success: false,
+      error: res.timedOut ? 'GIF export timed out' : `GIF export failed with code ${res.code}`
+    }
   } catch (err: any) {
+    if (tempOutPath) cleanupFileQuietly(tempOutPath)
     return { success: false, error: err.message }
   }
 }

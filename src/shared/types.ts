@@ -27,11 +27,26 @@ export interface AudioTrack {
   sampleRate: number
 }
 
+export interface ChapterInfo {
+  id: string
+  title: string
+  startTime: number
+  endTime: number
+}
+
 export interface Bookmark {
   id: string
   time: number
   title: string
   createdAt: number
+}
+
+export interface VideoPreferences {
+  playbackRate?: number
+  aspectRatio?: AspectRatioMode
+  audioDelay?: number // in seconds, -5.0 to +5.0
+  preferredAudioLanguage?: string
+  preferredSubtitleLanguage?: string
 }
 
 export interface VideoItem {
@@ -60,10 +75,14 @@ export interface VideoItem {
   filmstripUrls?: string[]
   subtitles: SubtitleTrack[]
   audioTracks: AudioTrack[]
+  chapters?: ChapterInfo[]
   bookmarks?: Bookmark[]
+  preferences?: VideoPreferences
   isMissing: boolean
   folder: string
   fingerprint: string
+  isLocked?: boolean
+  isTransient?: boolean
 }
 
 export interface Playlist {
@@ -137,7 +156,10 @@ export interface AppSettings {
   normalizeAudio: boolean
   persistVideoFilters: boolean
   savedFilters?: VideoFilters
-  folderLocks: Record<string, string> // folder -> hashed PIN
+  preferredAudioLanguage?: string
+  preferredSubtitleLanguage?: string
+  autoLockMinutes?: number
+  folderLocks: Record<string, string> // In renderer DTO: folder -> 'locked' (never exposes real hash/salt)
   autoUpdateCheck: boolean
 }
 
@@ -193,6 +215,7 @@ export interface PrepareMediaResult {
   ready: boolean
   playablePath: string
   isOptimized: boolean
+  mode?: 'direct' | 'remux' | 'transcode'
   error?: string
 }
 
@@ -213,7 +236,58 @@ export interface UpdateProgress {
 export interface UpdateStatus {
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   currentVersion: string
+  isPortable?: boolean
+  signedRelease?: boolean
   updateInfo?: UpdateInfo
   progress?: UpdateProgress
+  error?: string
+}
+
+export interface FfmpegToolStatus {
+  available: boolean
+  path: string | null
+  version: string | null
+  provenance: 'bundled' | 'system-dir' | 'path' | 'missing'
+  hasLibx264?: boolean
+}
+
+export interface MediaDiagnostics {
+  appVersion: string
+  electronVersion: string
+  chromiumVersion: string
+  platform: string
+  isPackaged: boolean
+  isPortable: boolean
+  hardwareAccelerationSetting: boolean
+  ffmpeg: FfmpegToolStatus
+  ffprobe: FfmpegToolStatus
+  cache: CacheStats
+}
+
+export interface CacheStats {
+  totalBytes: number
+  fileCount: number
+  maxBytes: number
+  transmuxBytes: number
+  thumbnailBytes: number
+  subtitleBytes: number
+}
+
+export interface BackupPreview {
+  valid: boolean
+  version: number
+  videoCount: number
+  playlistCount: number
+  historyCount: number
+  hasSettings: boolean
+  includesFolderLocks: boolean
+  error?: string
+}
+
+export interface FolderLockActionResult {
+  success: boolean
+  lockedOut?: boolean
+  retryAfterSeconds?: number
+  remainingAttempts?: number
   error?: string
 }

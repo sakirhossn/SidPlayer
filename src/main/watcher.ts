@@ -1,20 +1,7 @@
-import fs from 'fs'
-import path from 'path'
-
-const VIDEO_EXTENSIONS = new Set([
-  '.mp4',
-  '.mkv',
-  '.webm',
-  '.avi',
-  '.mov',
-  '.m4v',
-  '.mpg',
-  '.mpeg',
-  '.wmv',
-  '.flv',
-  '.ts',
-  '.m2ts'
-])
+import fs from 'node:fs'
+import path from 'node:path'
+import { isSupportedVideoExtension } from '../shared/media'
+import { canonicalizeExistingDir } from './security'
 
 type FolderChangeCallback = (data: { folder: string; eventType: string; filename: string }) => void
 
@@ -29,16 +16,18 @@ class FolderWatcherManager {
 
   public updateFolders(folders: string[]): void {
     const currentFolders = new Set(this.watchers.keys())
-    const targetFolders = new Set(folders.filter((f) => f && fs.existsSync(f)))
+    const targetFolders = new Set<string>()
+    for (const f of folders) {
+      const canon = canonicalizeExistingDir(f)
+      if (canon) targetFolders.add(canon)
+    }
 
-    // Stop watchers for removed folders
     for (const folder of currentFolders) {
       if (!targetFolders.has(folder)) {
         this.stopWatching(folder)
       }
     }
 
-    // Start watchers for new folders
     for (const folder of targetFolders) {
       if (!this.watchers.has(folder)) {
         this.startWatching(folder)
@@ -48,17 +37,16 @@ class FolderWatcherManager {
 
   private startWatching(folderPath: string): void {
     try {
-      if (!fs.existsSync(folderPath)) return
+      const canon = canonicalizeExistingDir(folderPath)
+      if (!canon) return
 
-      const watcher = fs.watch(folderPath, { recursive: true }, (eventType, filename) => {
+      const watcher = fs.watch(canon, { recursive: true }, (eventType, filename) => {
         if (!filename) return
+        const nameStr = filename.toString()
+        const ext = path.extname(nameStr).toLowerCase()
+        if (ext && !isSupportedVideoExtension(nameStr)) return
 
-        const ext = path.extname(filename).toLowerCase()
-        // If file extension is not video and not empty (empty might be directory), ignore
-        if (ext && !VIDEO_EXTENSIONS.has(ext)) return
-
-        // Debounce by full path
-        const key = `${folderPath}:${filename}`
+        const key = `${canon}:${nameStr}`
         if (this.debounceTimers.has(key)) {
           clearTimeout(this.debounceTimers.get(key)!)
         }
@@ -67,9 +55,9 @@ class FolderWatcherManager {
           this.debounceTimers.delete(key)
           if (this.changeCallback) {
             this.changeCallback({
-              folder: folderPath,
+              folder: canon,
               eventType,
-              filename: filename.toString()
+              filename: nameStr
             })
           }
         }, 1500)
@@ -78,11 +66,11 @@ class FolderWatcherManager {
       })
 
       watcher.on('error', (err) => {
-        console.warn(`Watcher error for folder ${folderPath}:`, err)
-        this.stopWatching(folderPath)
+        console.warn(`Watcher error for folder ${canon}:`, err)
+        this.stopWatching(canon)
       })
 
-      this.watchers.set(folderPath, watcher)
+      this.watchers.set(canon, watcher)
     } catch (err) {
       console.warn(`Failed to watch folder ${folderPath}:`, err)
     }
@@ -93,9 +81,7 @@ class FolderWatcherManager {
     if (watcher) {
       try {
         watcher.close()
-      } catch (e) {
-        // Ignore close error
-      }
+      } catch {}
       this.watchers.delete(folderPath)
     }
   }
@@ -104,9 +90,7 @@ class FolderWatcherManager {
     for (const watcher of this.watchers.values()) {
       try {
         watcher.close()
-      } catch (e) {
-        // Ignore
-      }
+      } catch {}
     }
     this.watchers.clear()
     for (const timer of this.debounceTimers.values()) {

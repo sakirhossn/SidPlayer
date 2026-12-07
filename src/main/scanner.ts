@@ -1,27 +1,14 @@
-import fs from 'fs'
-import path from 'path'
-import crypto from 'crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
 import { BrowserWindow } from 'electron'
 import { VideoItem, ScanProgress } from '../shared/types'
+import { isSupportedVideoExtension } from '../shared/media'
 import { probeMedia } from './mediaInfo'
 import { generateThumbnail } from './thumbnails'
 import { detectSiblingSubtitles } from './subtitles'
 import { store } from './store'
-
-const VIDEO_EXTENSIONS = new Set([
-  '.mp4',
-  '.mkv',
-  '.webm',
-  '.avi',
-  '.mov',
-  '.m4v',
-  '.mpg',
-  '.mpeg',
-  '.wmv',
-  '.flv',
-  '.ts',
-  '.m2ts'
-])
+import { canonicalizeExistingDir, canonicalizeExistingFile, isWithinDirectory, normalizeCasePath } from './security'
 
 let cancelScanFlag = false
 
@@ -36,41 +23,75 @@ export async function scanFolder(
 ): Promise<VideoItem[]> {
   cancelScanFlag = false
 
+  const canonicalRootOrNull = canonicalizeExistingDir(folderPath)
+  if (!canonicalRootOrNull) {
+    throw new Error('Selected folder does not exist or is not accessible')
+  }
+  const canonicalRoot: string = canonicalRootOrNull
+
+  if (store.isPathLocked(canonicalRoot)) {
+    throw new Error('This folder is locked with a PIN. Unlock it before scanning.')
+  }
+
   const emitProgress = (progress: ScanProgress) => {
     if (window && !window.isDestroyed()) {
       window.webContents.send('scan-progress', progress)
     }
   }
 
-  emitProgress({ current: 0, total: 0, currentFile: folderPath, phase: 'counting' })
+  emitProgress({ current: 0, total: 0, currentFile: canonicalRoot, phase: 'counting' })
 
-  // Phase 1: Collect all video file paths
   const filePaths: string[] = []
+  const visitedDirs = new Set<string>()
+  const MAX_SCANNED_FILES = 25_000
 
   function walk(dir: string) {
-    if (cancelScanFlag) return
+    if (cancelScanFlag || filePaths.length >= MAX_SCANNED_FILES) return
+    const realDir = canonicalizeExistingDir(dir)
+    if (!realDir) return
+    const dirKey = normalizeCasePath(realDir)
+    if (visitedDirs.has(dirKey)) return // Symlink/junction loop guard
+    if (!isWithinDirectory(realDir, canonicalRoot, true)) return // Escape guard
+    if (store.isPathLocked(realDir)) return
+
+    visitedDirs.add(dirKey)
+
     try {
-      const entries = fs.readdirSync(dir, { withFileTypes: true })
+      const entries = fs.readdirSync(realDir, { withFileTypes: true })
       for (const entry of entries) {
-        if (cancelScanFlag) return
-        const fullPath = path.join(dir, entry.name)
+        if (cancelScanFlag || filePaths.length >= MAX_SCANNED_FILES) return
+        const fullPath = path.join(realDir, entry.name)
         if (entry.isDirectory()) {
           if (includeSubfolders) {
             walk(fullPath)
           }
+        } else if (entry.isSymbolicLink()) {
+          const linkedDir = canonicalizeExistingDir(fullPath)
+          if (linkedDir) {
+            if (includeSubfolders) walk(linkedDir)
+          } else {
+            const linkedFile = canonicalizeExistingFile(fullPath)
+            if (
+              linkedFile &&
+              isSupportedVideoExtension(linkedFile.canonicalPath) &&
+              isWithinDirectory(linkedFile.canonicalPath, canonicalRoot) &&
+              !store.isPathLocked(linkedFile.canonicalPath)
+            ) {
+              filePaths.push(linkedFile.canonicalPath)
+            }
+          }
         } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase()
-          if (VIDEO_EXTENSIONS.has(ext)) {
+          if (isSupportedVideoExtension(fullPath)) {
             filePaths.push(fullPath)
           }
         }
       }
     } catch (err) {
-      console.warn(`Error reading dir ${dir}:`, err)
+      console.warn(`Error reading dir ${realDir}:`, err)
     }
   }
 
-  walk(folderPath)
+  walk(canonicalRoot)
 
   if (cancelScanFlag) {
     emitProgress({ current: 0, total: filePaths.length, currentFile: '', phase: 'cancelled' })
@@ -83,7 +104,7 @@ export async function scanFolder(
   const existingVideos = store.getVideos()
   const existingMap = new Map<string, VideoItem>()
   for (const v of existingVideos) {
-    existingMap.set(v.path, v)
+    existingMap.set(normalizeCasePath(v.path), v)
   }
 
   const results: VideoItem[] = []
@@ -98,29 +119,34 @@ export async function scanFolder(
     emitProgress({ current: i + 1, total, currentFile: filePath, phase: 'scanning' })
 
     try {
-      const stat = fs.statSync(filePath)
-      const existing = existingMap.get(filePath)
+      const canon = canonicalizeExistingFile(filePath)
+      if (!canon) continue
 
-      // If exists and file hasn't changed, reuse
-      if (existing && existing.size === stat.size && existing.dateModified === stat.mtimeMs) {
+      const existing = existingMap.get(normalizeCasePath(canon.canonicalPath))
+      if (
+        existing &&
+        existing.size === canon.stat.size &&
+        existing.dateModified === canon.stat.mtimeMs &&
+        !existing.isMissing
+      ) {
         results.push(existing)
         continue
       }
 
-      const probe = await probeMedia(filePath)
-      const thumb = await generateThumbnail(filePath, probe.duration)
-      const subtitles = detectSiblingSubtitles(filePath)
+      const probe = await probeMedia(canon.canonicalPath)
+      const thumb = await generateThumbnail(canon.canonicalPath, probe.duration)
+      const subtitles = detectSiblingSubtitles(canon.canonicalPath)
 
-      const id = crypto.createHash('md5').update(filePath).digest('hex')
-      const fingerprint = `${stat.size}_${Math.round(probe.duration)}`
+      const id = crypto.createHash('md5').update(canon.canonicalPath).digest('hex')
+      const fingerprint = `${canon.stat.size}_${Math.round(probe.duration)}`
 
       const videoItem: VideoItem = {
         id,
-        path: filePath,
-        filename: path.basename(filePath),
-        title: path.parse(filePath).name,
+        path: canon.canonicalPath,
+        filename: path.basename(canon.canonicalPath),
+        title: path.parse(canon.canonicalPath).name,
         duration: probe.duration,
-        size: stat.size,
+        size: canon.stat.size,
         resolution: probe.resolution,
         width: probe.width,
         height: probe.height,
@@ -129,18 +155,21 @@ export async function scanFolder(
         videoCodec: probe.videoCodec,
         audioCodec: probe.audioCodec,
         bitrate: probe.bitrate,
-        dateAdded: Date.now(),
-        dateModified: stat.mtimeMs,
-        lastPlayed: 0,
-        playCount: 0,
-        resumePosition: 0,
-        completed: false,
-        isFavorite: false,
+        dateAdded: existing?.dateAdded || Date.now(),
+        dateModified: canon.stat.mtimeMs,
+        lastPlayed: existing?.lastPlayed || 0,
+        playCount: existing?.playCount || 0,
+        resumePosition: existing?.resumePosition || 0,
+        completed: existing?.completed || false,
+        isFavorite: existing?.isFavorite || false,
         thumbnailUrl: thumb,
         subtitles: [...probe.embeddedSubtitles, ...subtitles],
         audioTracks: probe.audioTracks,
+        chapters: probe.chapters,
+        bookmarks: existing?.bookmarks,
+        preferences: existing?.preferences,
         isMissing: false,
-        folder: path.dirname(filePath),
+        folder: path.dirname(canon.canonicalPath),
         fingerprint
       }
 
