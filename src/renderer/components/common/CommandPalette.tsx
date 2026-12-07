@@ -14,11 +14,10 @@ import {
   Heart,
   ListMusic,
   History,
-  X
+  Zap
 } from 'lucide-react'
 import { useLibraryStore, setActiveTab } from '../../stores/useLibraryStore'
 import {
-  usePlayerStore,
   togglePlay,
   toggleFullscreen,
   toggleMute,
@@ -26,12 +25,12 @@ import {
   toggleInfoModal,
   playVideo
 } from '../../stores/usePlayerStore'
-import { VideoItem } from '@shared/types'
 
 interface CommandPaletteProps {
   isOpen: boolean
   onClose: () => void
   onOpenFile: () => void
+  onQuickOpen: () => void
   onOpenFolder: () => void
 }
 
@@ -48,13 +47,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   onClose,
   onOpenFile,
+  onQuickOpen,
   onOpenFolder
 }) => {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const { videos } = useLibraryStore()
-  const { currentVideo } = usePlayerStore()
 
   useEffect(() => {
     if (isOpen) {
@@ -64,8 +63,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   }, [isOpen])
 
-  // Build commands list
   const baseCommands: CommandItem[] = [
+    {
+      id: 'cmd-quick-open',
+      title: 'Quick Play Video (No Library Indexing)...',
+      category: 'Commands',
+      icon: Zap,
+      action: () => {
+        onClose()
+        onQuickOpen()
+      }
+    },
     {
       id: 'cmd-open-file',
       title: 'Open Video File...',
@@ -121,7 +129,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     },
     {
       id: 'cmd-screenshot',
-      title: 'Capture High-Res Screenshot',
+      title: 'Capture Screenshot',
       category: 'Commands',
       icon: Camera,
       shortcut: 'Alt S',
@@ -203,26 +211,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   ]
 
-  // Add matching videos from library
-  const videoCommands: CommandItem[] = videos.map((v) => ({
-    id: `vid-${v.id}`,
-    title: v.title,
-    category: 'Videos',
-    icon: Film,
-    action: () => {
-      playVideo(v)
-      onClose()
-    }
-  }))
+  const videoCommands: CommandItem[] = videos
+    .filter((v) => !v.isLocked)
+    .map((v) => ({
+      id: `vid-${v.id}`,
+      title: v.title,
+      category: 'Videos',
+      icon: Film,
+      action: () => {
+        playVideo(v)
+        onClose()
+      }
+    }))
 
   const allItems = [...baseCommands, ...videoCommands]
 
   const filteredItems = query.trim()
-    ? allItems.filter(
-        (item) =>
-          item.title.toLowerCase().includes(query.toLowerCase()) ||
-          item.category.toLowerCase().includes(query.toLowerCase())
-      )
+    ? allItems
+        .filter(
+          (item) =>
+            item.title.toLowerCase().includes(query.toLowerCase()) ||
+            item.category.toLowerCase().includes(query.toLowerCase())
+        )
+        .slice(0, 50)
     : allItems.slice(0, 15)
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -249,15 +260,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-center pt-24 p-4 animate-fade-in"
+      className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-start justify-center pt-20 p-4 animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-sid-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden text-xs select-none animate-scale-in flex flex-col max-h-[70vh]"
       >
-        {/* Search Input Bar */}
         <div className="flex items-center px-4 py-3.5 border-b border-white/[0.08] gap-3">
-          <Search className="w-4 h-4 text-blue-400 shrink-0" />
+          <Search className="w-4 h-4 text-amber-400 shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -275,7 +285,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </kbd>
         </div>
 
-        {/* Results List */}
         <div className="overflow-y-auto p-2 divide-y divide-white/[0.02]">
           {filteredItems.length > 0 ? (
             filteredItems.map((item, idx) => {
@@ -287,13 +296,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   onClick={() => item.action()}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
-                    isSelected ? 'bg-blue-600 text-white' : 'text-sid-300 hover:bg-white/[0.04]'
+                    isSelected ? 'bg-amber-500 text-zinc-950 font-semibold' : 'text-sid-300 hover:bg-white/[0.04]'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
-                        isSelected ? 'text-white' : 'text-sid-400'
+                        isSelected ? 'text-zinc-950' : 'text-sid-400'
                       }`}
                     />
                     <span className="truncate font-medium">{item.title}</span>
@@ -302,7 +311,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <span
                       className={`text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded ${
-                        isSelected ? 'bg-blue-700 text-blue-100' : 'bg-sid-800 text-sid-500'
+                        isSelected ? 'bg-zinc-950/15 text-zinc-950' : 'bg-sid-800 text-sid-500'
                       }`}
                     >
                       {item.category}
@@ -310,7 +319,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     {item.shortcut && (
                       <kbd
                         className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                          isSelected ? 'bg-blue-700 text-white' : 'bg-sid-800 text-sid-400'
+                          isSelected ? 'bg-zinc-950/15 text-zinc-950' : 'bg-sid-800 text-sid-400'
                         }`}
                       >
                         {item.shortcut}
@@ -328,7 +337,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
 
-        {/* Footer info */}
         <div className="px-4 py-2 border-t border-white/[0.06] bg-sid-950 flex items-center justify-between text-[11px] text-sid-500">
           <div className="flex items-center gap-3">
             <span>↑↓ to navigate</span>

@@ -8,7 +8,6 @@ import {
   VolumeX,
   Camera,
   Info,
-  Layers,
   AlertTriangle,
   Sparkles,
   RefreshCw
@@ -23,8 +22,6 @@ import {
   setVolume,
   toggleMute,
   stepPlaybackRate,
-  shuttleRewind,
-  shuttleFastForward,
   toggleFullscreen,
   togglePiP,
   toggleABRepeatPoint,
@@ -60,8 +57,9 @@ export const VideoPlayer: React.FC = () => {
   const {
     currentVideo,
     activePlayPath,
+    streamRevision,
+    playbackMode,
     isPlaying,
-    currentTime,
     duration,
     aspectRatio,
     zoom,
@@ -90,8 +88,8 @@ export const VideoPlayer: React.FC = () => {
 
   const hideControlsTimeout = useRef<NodeJS.Timeout | null>(null)
   const upNextInterval = useRef<NodeJS.Timeout | null>(null)
+  const lastSavedResumeBucket = useRef<number>(-1)
 
-  // Autohide controls on inactivity
   const resetHideTimer = useCallback(() => {
     setControlsVisible(true)
     if (hideControlsTimeout.current) clearTimeout(hideControlsTimeout.current)
@@ -109,7 +107,6 @@ export const VideoPlayer: React.FC = () => {
     }
   }, [isPlaying, resetHideTimer])
 
-  // Register video element
   useEffect(() => {
     if (videoRef.current) {
       registerVideoElement(videoRef.current)
@@ -119,7 +116,6 @@ export const VideoPlayer: React.FC = () => {
     }
   }, [])
 
-  // Check and prepare playable stream (auto-remuxing MPEG-TS, unsupported containers/audio)
   useEffect(() => {
     if (!currentVideo) {
       setActivePlayPath(null)
@@ -132,6 +128,7 @@ export const VideoPlayer: React.FC = () => {
     setUpNextCountdown(null)
     setIsPreparing(false)
     setPrepProgress(null)
+    lastSavedResumeBucket.current = -1
 
     let isMounted = true
 
@@ -143,17 +140,17 @@ export const VideoPlayer: React.FC = () => {
 
     const prepare = async (force = false) => {
       if (!window.electronAPI) {
-        setActivePlayPath(currentVideo.path)
+        setActivePlayPath(currentVideo.path, 'direct')
         return
       }
 
       setIsPreparing(true)
       try {
-        const res = await window.electronAPI.media.preparePlayableMedia(currentVideo, force)
+        const res = await window.electronAPI.media.preparePlayableMedia(currentVideo.id, force)
         if (!isMounted) return
 
         if (res.ready) {
-          setActivePlayPath(res.playablePath)
+          setActivePlayPath(res.playablePath, res.mode || (res.isOptimized ? 'remux' : 'direct'))
           setIsPreparing(false)
           setPrepProgress(null)
         } else {
@@ -173,12 +170,11 @@ export const VideoPlayer: React.FC = () => {
       isMounted = false
       unbind?.()
       if (currentVideo && window.electronAPI) {
-        window.electronAPI.media.cancelTransmux(currentVideo.id)
+        window.electronAPI.media.cancelTransmux(currentVideo.id).catch(() => {})
       }
     }
   }, [currentVideo?.id])
 
-  // Helper to extract buffered end for the current playhead
   const getBufferedEnd = (cur: number) => {
     if (!videoRef.current) return 0
     const buffered = videoRef.current.buffered
@@ -191,17 +187,14 @@ export const VideoPlayer: React.FC = () => {
     return buffered.end(buffered.length - 1)
   }
 
-  // Handle Video Time Updates
   const handleTimeUpdate = () => {
     if (!videoRef.current) return
     const cur = videoRef.current.currentTime
     const dur = videoRef.current.duration
     const bufEnd = getBufferedEnd(cur)
 
-    // Synchronize playhead, duration, and buffer state with player store
     updateTime(cur, dur, bufEnd)
 
-    // A-B loop check
     if (abRepeat.enabled && abRepeat.start !== null && abRepeat.end !== null) {
       if (cur >= abRepeat.end) {
         videoRef.current.currentTime = abRepeat.start
@@ -209,16 +202,15 @@ export const VideoPlayer: React.FC = () => {
       }
     }
 
-    // Persist resume position periodically (every 5s)
-    if (currentVideo && window.electronAPI && Math.floor(cur) % 5 === 0) {
-      const isCompleted = dur > 0 && cur / dur > 0.95
+    const bucket = Math.floor(cur / 5)
+    if (currentVideo && window.electronAPI && bucket !== lastSavedResumeBucket.current && cur >= 2) {
+      lastSavedResumeBucket.current = bucket
+      const effectiveDur = dur > 0 && Number.isFinite(dur) ? dur : currentVideo.duration
+      const isCompleted = effectiveDur > 0 && cur / effectiveDur > 0.95
       window.electronAPI.db.updateResume(currentVideo.id, Math.floor(cur), isCompleted)
-      window.electronAPI.window.setProgressBar(
-        dur > 0 ? cur / dur : -1
-      )
+      window.electronAPI.window.setProgressBar(effectiveDur > 0 ? cur / effectiveDur : -1)
     }
 
-    // Up next check (within 5 seconds of end)
     if (
       dur > 15 &&
       dur - cur <= 5 &&
@@ -231,7 +223,6 @@ export const VideoPlayer: React.FC = () => {
     }
   }
 
-  // Handle Video Buffer Progress
   const handleProgress = () => {
     if (!videoRef.current) return
     const cur = videoRef.current.currentTime
@@ -265,6 +256,15 @@ export const VideoPlayer: React.FC = () => {
     setPlaying(false)
     if (currentVideo && window.electronAPI) {
       window.electronAPI.db.updateResume(currentVideo.id, 0, true)
+      window.electronAPI.db.addToHistory({
+        videoId: currentVideo.id,
+        videoPath: currentVideo.path,
+        title: currentVideo.title,
+        timestamp: Date.now(),
+        playbackPosition: Math.round(currentVideo.duration || 0),
+        duration: Math.round(currentVideo.duration || 0),
+        completedPercentage: 100
+      })
       window.electronAPI.window.setProgressBar(-1)
     }
     if (settings.autoplayNext && queue.length > 1 && queueIndex < queue.length - 1) {
@@ -272,11 +272,10 @@ export const VideoPlayer: React.FC = () => {
     }
   }
 
-  // Keyboard Shortcuts Handler with dynamic customizable keyBindings
+  // Keyboard Shortcuts Handler with safe custom binding priority
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is typing in an input
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement).tagName)) return
 
       resetHideTimer()
 
@@ -298,21 +297,22 @@ export const VideoPlayer: React.FC = () => {
       }
 
       const isBoundToOtherAction = (key: string, currentAction: string): boolean => {
+        if (e.ctrlKey || e.shiftKey || e.altKey) return false
         const normKey = key.toLowerCase()
+        const normCode = e.code.toLowerCase()
         for (const [action, binding] of Object.entries(bindings)) {
           if (action === currentAction || !binding) continue
           const parts = binding.split('+')
-          const hasModifier = parts.some((p) => ['Ctrl', 'Shift', 'Alt'].includes(p))
-          if (hasModifier) continue
+          if (parts.some((p) => ['Ctrl', 'Shift', 'Alt'].includes(p))) continue
           const mainKey = parts[parts.length - 1].toLowerCase()
-          if (mainKey === normKey) {
+          if (mainKey === normKey || mainKey === normCode) {
             return true
           }
         }
         return false
       }
 
-      if (matchesAction('togglePlay') || (!isBoundToOtherAction(e.key, 'togglePlay') && (e.key === ' ' || e.key === 'k' || e.key === 'K'))) {
+      if (matchesAction('togglePlay') || (!isBoundToOtherAction(e.key, 'togglePlay') && (e.key === ' ' || e.key.toLowerCase() === 'k'))) {
         e.preventDefault()
         togglePlay()
         return
@@ -342,109 +342,109 @@ export const VideoPlayer: React.FC = () => {
         return
       }
 
-      if (matchesAction('seekBack') || (!isBoundToOtherAction(e.key, 'seekBack') && (e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'J'))) {
+      if (matchesAction('seekBack') || (!isBoundToOtherAction(e.key, 'seekBack') && (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'j'))) {
         e.preventDefault()
         seekRelative(-5)
         return
       }
 
-      if (matchesAction('seekForward') || (!isBoundToOtherAction(e.key, 'seekForward') && (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L'))) {
+      if (matchesAction('seekForward') || (!isBoundToOtherAction(e.key, 'seekForward') && (e.key === 'ArrowRight' || e.key.toLowerCase() === 'l'))) {
         e.preventDefault()
         seekRelative(5)
         return
       }
 
-      if (matchesAction('volumeUp') || e.key === 'ArrowUp') {
+      if (matchesAction('volumeUp') || (!isBoundToOtherAction(e.key, 'volumeUp') && e.key === 'ArrowUp')) {
         e.preventDefault()
         setVolume(getPlayerState().volume + 5)
         return
       }
 
-      if (matchesAction('volumeDown') || e.key === 'ArrowDown') {
+      if (matchesAction('volumeDown') || (!isBoundToOtherAction(e.key, 'volumeDown') && e.key === 'ArrowDown')) {
         e.preventDefault()
         setVolume(getPlayerState().volume - 5)
         return
       }
 
-      if (matchesAction('toggleMute') || (!isBoundToOtherAction(e.key, 'toggleMute') && (e.key === 'm' || e.key === 'M'))) {
+      if (matchesAction('toggleMute') || (!isBoundToOtherAction(e.key, 'toggleMute') && e.key.toLowerCase() === 'm')) {
         e.preventDefault()
         toggleMute()
         return
       }
 
-      if (matchesAction('toggleFullscreen') || (!isBoundToOtherAction(e.key, 'toggleFullscreen') && (e.key === 'f' || e.key === 'F'))) {
+      if (matchesAction('toggleFullscreen') || (!isBoundToOtherAction(e.key, 'toggleFullscreen') && e.key.toLowerCase() === 'f')) {
         e.preventDefault()
         toggleFullscreen()
         return
       }
 
-      if (matchesAction('togglePiP') || e.key === 'p' || e.key === 'P') {
+      if (matchesAction('togglePiP') || (!isBoundToOtherAction(e.key, 'togglePiP') && e.key.toLowerCase() === 'p')) {
         e.preventDefault()
         togglePiP()
         return
       }
 
-      if (matchesAction('captureScreenshot') || (e.altKey && (e.key === 's' || e.key === 'S'))) {
+      if (matchesAction('captureScreenshot') || (e.altKey && e.key.toLowerCase() === 's')) {
         e.preventDefault()
         captureScreenshot()
         return
       }
 
-      if (matchesAction('cycleSubtitles') || e.key === 'c' || e.key === 'C' || e.key === 's' || e.key === 'S') {
+      if (matchesAction('cycleSubtitles') || (!isBoundToOtherAction(e.key, 'cycleSubtitles') && e.key.toLowerCase() === 'c')) {
         e.preventDefault()
         cycleSubtitles()
         return
       }
 
-      if (matchesAction('subDelayMinus') || e.key === 'z' || e.key === 'Z') {
+      if (matchesAction('subDelayMinus') || (!isBoundToOtherAction(e.key, 'subDelayMinus') && e.key.toLowerCase() === 'z')) {
         e.preventDefault()
         adjustSubtitleDelay(-0.1)
         return
       }
 
-      if (matchesAction('subDelayPlus') || e.key === 'x' || e.key === 'X') {
+      if (matchesAction('subDelayPlus') || (!isBoundToOtherAction(e.key, 'subDelayPlus') && e.key.toLowerCase() === 'x')) {
         e.preventDefault()
         adjustSubtitleDelay(0.1)
         return
       }
 
-      if (matchesAction('speedDown') || e.key === '[') {
+      if (matchesAction('speedDown') || (!isBoundToOtherAction(e.key, 'speedDown') && e.key === '[')) {
         e.preventDefault()
         stepPlaybackRate(false)
         return
       }
 
-      if (matchesAction('speedUp') || e.key === ']') {
+      if (matchesAction('speedUp') || (!isBoundToOtherAction(e.key, 'speedUp') && e.key === ']')) {
         e.preventDefault()
         stepPlaybackRate(true)
         return
       }
 
-      if (matchesAction('prevFrame') || e.key === ',') {
+      if (matchesAction('prevFrame') || (!isBoundToOtherAction(e.key, 'prevFrame') && e.key === ',')) {
         e.preventDefault()
         stepFrame(false)
         return
       }
 
-      if (matchesAction('nextFrame') || e.key === '.') {
+      if (matchesAction('nextFrame') || (!isBoundToOtherAction(e.key, 'nextFrame') && e.key === '.')) {
         e.preventDefault()
         stepFrame(true)
         return
       }
 
-      if (matchesAction('toggleABRepeat') || e.key === 'r' || e.key === 'R') {
+      if (matchesAction('toggleABRepeat') || (!isBoundToOtherAction(e.key, 'toggleABRepeat') && e.key.toLowerCase() === 'r')) {
         e.preventDefault()
         toggleABRepeatPoint()
         return
       }
 
-      if (matchesAction('addBookmark') || e.key === 'b' || e.key === 'B') {
+      if (matchesAction('addBookmark') || (!isBoundToOtherAction(e.key, 'addBookmark') && e.key.toLowerCase() === 'b')) {
         e.preventDefault()
         addBookmarkAtCurrentTime()
         return
       }
 
-      if (matchesAction('toggleInfo') || e.key === 'i' || e.key === 'I') {
+      if (matchesAction('toggleInfo') || (!isBoundToOtherAction(e.key, 'toggleInfo') && e.key.toLowerCase() === 'i')) {
         e.preventDefault()
         toggleInfoModal()
         return
@@ -471,20 +471,23 @@ export const VideoPlayer: React.FC = () => {
 
       if (e.key === 'Escape') {
         e.preventDefault()
-        if (document.fullscreenElement) {
+        if (isPreparing && currentVideo && window.electronAPI) {
+          window.electronAPI.media.cancelTransmux(currentVideo.id).catch(() => {})
+          setIsPreparing(false)
+          closePlayer()
+        } else if (document.fullscreenElement) {
           document.exitFullscreen().catch(() => {})
         } else if (showInfoModal) {
           toggleInfoModal()
         } else {
           closePlayer()
         }
-        return
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [resetHideTimer, duration, showInfoModal, settings.keyBindings])
+  }, [resetHideTimer, duration, showInfoModal, settings.keyBindings, isPreparing, currentVideo?.id])
 
   // Gamepad Controller Support
   useEffect(() => {
@@ -497,49 +500,17 @@ export const VideoPlayer: React.FC = () => {
       const gp = Array.from(gamepads).find((g) => g !== null)
       if (gp) {
         const now = Date.now()
+        if (gp.buttons[0]?.pressed && !lastButtonStates[0]) togglePlay()
+        if (gp.buttons[1]?.pressed && !lastButtonStates[1]) closePlayer()
+        if (gp.buttons[2]?.pressed && !lastButtonStates[2]) cycleSubtitles()
+        if (gp.buttons[3]?.pressed && !lastButtonStates[3]) toggleFullscreen()
+        if ((gp.buttons[4]?.pressed && !lastButtonStates[4]) || (gp.buttons[14]?.pressed && !lastButtonStates[14])) seekRelative(-5)
+        if ((gp.buttons[5]?.pressed && !lastButtonStates[5]) || (gp.buttons[15]?.pressed && !lastButtonStates[15])) seekRelative(5)
+        if (gp.buttons[12]?.pressed && !lastButtonStates[12]) setVolume(getPlayerState().volume + 5)
+        if (gp.buttons[13]?.pressed && !lastButtonStates[13]) setVolume(getPlayerState().volume - 5)
+        if (gp.buttons[8]?.pressed && !lastButtonStates[8]) captureScreenshot()
+        if (gp.buttons[9]?.pressed && !lastButtonStates[9]) toggleInfoModal()
 
-        // Button 0 (A / Cross): Play / Pause
-        if (gp.buttons[0]?.pressed && !lastButtonStates[0]) {
-          togglePlay()
-        }
-        // Button 1 (B / Circle): Back / Close
-        if (gp.buttons[1]?.pressed && !lastButtonStates[1]) {
-          closePlayer()
-        }
-        // Button 2 (X / Square): Cycle subtitles
-        if (gp.buttons[2]?.pressed && !lastButtonStates[2]) {
-          cycleSubtitles()
-        }
-        // Button 3 (Y / Triangle): Fullscreen
-        if (gp.buttons[3]?.pressed && !lastButtonStates[3]) {
-          toggleFullscreen()
-        }
-        // Button 4 (L1 / Left Shoulder) or Button 14 (D-pad Left): Seek -5s
-        if ((gp.buttons[4]?.pressed && !lastButtonStates[4]) || (gp.buttons[14]?.pressed && !lastButtonStates[14])) {
-          seekRelative(-5)
-        }
-        // Button 5 (R1 / Right Shoulder) or Button 15 (D-pad Right): Seek +5s
-        if ((gp.buttons[5]?.pressed && !lastButtonStates[5]) || (gp.buttons[15]?.pressed && !lastButtonStates[15])) {
-          seekRelative(5)
-        }
-        // Button 12 (D-pad Up): Volume +5
-        if (gp.buttons[12]?.pressed && !lastButtonStates[12]) {
-          setVolume(getPlayerState().volume + 5)
-        }
-        // Button 13 (D-pad Down): Volume -5
-        if (gp.buttons[13]?.pressed && !lastButtonStates[13]) {
-          setVolume(getPlayerState().volume - 5)
-        }
-        // Button 8 (Select / Share): Screenshot
-        if (gp.buttons[8]?.pressed && !lastButtonStates[8]) {
-          captureScreenshot()
-        }
-        // Button 9 (Start / Menu): Toggle Info Modal
-        if (gp.buttons[9]?.pressed && !lastButtonStates[9]) {
-          toggleInfoModal()
-        }
-
-        // Left Stick X axis seek (with debounce)
         if (Math.abs(gp.axes[0]) > 0.6 && now - lastAxisTime > 400) {
           seekRelative(gp.axes[0] > 0 ? 10 : -10)
           lastAxisTime = now
@@ -556,20 +527,16 @@ export const VideoPlayer: React.FC = () => {
     return () => cancelAnimationFrame(animId)
   }, [])
 
-  // Mouse Wheel: Volume or Zoom
   const handleWheel = (e: React.WheelEvent) => {
     if (e.ctrlKey) {
-      // Zoom
       const delta = e.deltaY < 0 ? 0.05 : -0.05
       setZoom(zoom + delta)
     } else {
-      // Volume
       const delta = e.deltaY < 0 ? 5 : -5
       setVolume(getPlayerState().volume + delta)
     }
   }
 
-  // Double Click Zones (Left -10s, Center Play/Pause, Right +10s)
   const handleDoubleClick = (e: React.MouseEvent<HTMLVideoElement>) => {
     if (!containerRef.current) return
     const rect = containerRef.current.getBoundingClientRect()
@@ -584,20 +551,17 @@ export const VideoPlayer: React.FC = () => {
     }
   }
 
-  // Single Click on video: Toggle Play
   const handleClick = (e: React.MouseEvent) => {
     if (e.detail === 1) {
       togglePlay()
     }
   }
 
-  // Right Click: Context Menu
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
     setContextMenuPos({ x: e.clientX, y: e.clientY })
   }
 
-  // Pan when zoomed
   const handleMouseDown = (e: React.MouseEvent) => {
     if (zoom > 1.0 && e.button === 0) {
       setIsPanning(true)
@@ -618,7 +582,6 @@ export const VideoPlayer: React.FC = () => {
 
   if (!currentVideo) return null
 
-  // Compute aspect ratio CSS style
   const getAspectRatioStyle = () => {
     switch (aspectRatio) {
       case '16:9':
@@ -641,13 +604,15 @@ export const VideoPlayer: React.FC = () => {
     setIsPreparing(true)
     setPlayError(null)
     try {
-      const res = await window.electronAPI?.media.preparePlayableMedia(currentVideo, true)
+      const res = await window.electronAPI?.media.preparePlayableMedia(currentVideo.id, true)
       if (res && res.ready) {
-        setActivePlayPath(res.playablePath)
+        setActivePlayPath(res.playablePath, res.mode || 'remux')
         setIsPreparing(false)
         setPrepProgress(null)
         return
       }
+      setIsPreparing(false)
+      setPlayError(res?.error || 'Failed to prepare media for playback.')
     } catch (e: any) {
       console.error('Force remux error:', e)
       setPlayError(e.message || 'Failed to remux media.')
@@ -658,22 +623,20 @@ export const VideoPlayer: React.FC = () => {
   const handleVideoError = async () => {
     if (!currentVideo) return
 
-    // If direct HTML5 playback failed, try automatic remux fallback
-    if (activePlayPath === currentVideo.path) {
-      console.log('Direct HTML5 playback failed. Attempting hardware-accelerated remux fallback...')
+    if (playbackMode === 'direct' && activePlayPath === currentVideo.path) {
       await handleForceRemux()
       return
     }
 
     setPlayError(
-      `Unable to play this media file directly (${currentVideo.format.toUpperCase()} / ${currentVideo.videoCodec}). The video codec might not be supported natively by the browser engine.`
+      `Unable to play this media file (${currentVideo.format.toUpperCase()} / ${currentVideo.videoCodec}). The video codec may require FFmpeg transcoding or may be unsupported.`
     )
     setIsPreparing(false)
   }
 
-  // Stream URL using custom Range-supported media protocol
+  // Opaque video ID URL prevents exposing raw filesystem paths in DOM attributes
   const streamUrl = activePlayPath
-    ? `media://stream?path=${encodeURIComponent(activePlayPath)}`
+    ? `media://video/${encodeURIComponent(currentVideo.id)}?r=${streamRevision}`
     : ''
 
   return (
@@ -688,7 +651,6 @@ export const VideoPlayer: React.FC = () => {
         !controlsVisible ? 'cursor-none' : ''
       }`}
     >
-      {/* Video Element */}
       <video
         ref={videoRef}
         key={streamUrl}
@@ -722,10 +684,9 @@ export const VideoPlayer: React.FC = () => {
         playsInline
       />
 
-      {/* Subtitles Overlay */}
       <SubtitleOverlay />
 
-      {/* Top Bar (Back, Title, Stats) */}
+      {/* Top Bar */}
       <div
         className={`absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/90 via-black/60 to-transparent flex items-center justify-between z-30 transition-opacity duration-300 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -734,6 +695,7 @@ export const VideoPlayer: React.FC = () => {
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={closePlayer}
+            aria-label="Back to library"
             className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all transform hover:-translate-x-0.5"
             title="Back to Library (Esc)"
           >
@@ -755,6 +717,7 @@ export const VideoPlayer: React.FC = () => {
           )}
           <button
             onClick={captureScreenshot}
+            aria-label="Capture screenshot"
             className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-400 hover:text-emerald-300 transition-colors"
             title="Snapshot (Alt+S)"
           >
@@ -762,8 +725,9 @@ export const VideoPlayer: React.FC = () => {
           </button>
           <button
             onClick={toggleInfoModal}
+            aria-label="Media diagnostics"
             className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-sid-300 hover:text-white transition-colors"
-            title="Media Statistics (I)"
+            title="Media Diagnostics (I)"
           >
             <Info className="w-4 h-4" />
           </button>
@@ -779,17 +743,17 @@ export const VideoPlayer: React.FC = () => {
         <Controls />
       </div>
 
-      {/* Resume Prompt Toast Banner */}
+      {/* Resume Prompt */}
       {resumePrompt && (
-        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-40 bg-sid-900/95 border border-blue-500/40 rounded-2xl p-3.5 shadow-2xl backdrop-blur-md flex items-center gap-4 text-xs animate-scale-in">
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-40 bg-sid-900/95 border border-amber-500/40 rounded-2xl p-3.5 shadow-2xl backdrop-blur-md flex items-center gap-4 text-xs animate-scale-in">
           <div className="flex items-center gap-2 text-sid-200">
-            <Play className="w-4 h-4 text-blue-400" />
+            <Play className="w-4 h-4 text-amber-400" />
             <span>Resume playback from <strong>{formatDuration(resumePrompt.position)}</strong>?</span>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={resumeFromSavedPosition}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium shadow-md shadow-blue-500/30 transition-all cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold shadow-md transition-colors cursor-pointer"
             >
               Resume
             </button>
@@ -803,30 +767,30 @@ export const VideoPlayer: React.FC = () => {
         </div>
       )}
 
-      {/* Double-Click Visual Feedback Animation */}
+      {/* Seek Feedback */}
       {doubleClickFeedback && (
         <div
           key={doubleClickFeedback.key}
-          className={`absolute top-1/2 -translate-y-1/2 pointer-events-none z-30 flex flex-col items-center justify-center p-6 rounded-full bg-black/60 text-white backdrop-blur-sm seek-ripple ${
+          className={`absolute top-1/2 -translate-y-1/2 pointer-events-none z-30 flex flex-col items-center justify-center p-6 rounded-full bg-black/65 text-white backdrop-blur-sm seek-ripple ${
             doubleClickFeedback.side === 'left' ? 'left-1/4' : 'right-1/4'
           }`}
         >
           {doubleClickFeedback.side === 'left' ? (
-            <RotateCcw className="w-8 h-8 text-blue-400" />
+            <RotateCcw className="w-8 h-8 text-amber-400" />
           ) : (
-            <RotateCw className="w-8 h-8 text-blue-400" />
+            <RotateCw className="w-8 h-8 text-amber-400" />
           )}
           <span className="text-xs font-mono font-bold mt-1">{doubleClickFeedback.label}</span>
         </div>
       )}
 
-      {/* Volume Adjustment HUD */}
+      {/* Volume HUD */}
       {volumeHUD && (
-        <div className="absolute top-20 right-6 z-40 bg-black/75 border border-white/10 rounded-xl px-4 py-2.5 shadow-2xl backdrop-blur-md flex items-center gap-3 animate-fade-in pointer-events-none">
+        <div className="absolute top-20 right-6 z-40 bg-black/80 border border-white/10 rounded-xl px-4 py-2.5 shadow-2xl backdrop-blur-md flex items-center gap-3 animate-fade-in pointer-events-none">
           {volumeHUD.isMuted || volumeHUD.volume === 0 ? (
             <VolumeX className="w-5 h-5 text-rose-400" />
           ) : (
-            <Volume2 className="w-5 h-5 text-blue-400" />
+            <Volume2 className="w-5 h-5 text-amber-400" />
           )}
           <div className="flex flex-col">
             <span className="text-[10px] text-sid-400 uppercase font-semibold">Volume</span>
@@ -846,56 +810,68 @@ export const VideoPlayer: React.FC = () => {
         />
       )}
 
-      {/* Optimizing & Remuxing Progress Overlay */}
+      {/* Remux / Transcode Progress Overlay */}
       {isPreparing && (
         <div className="absolute inset-0 bg-sid-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-40 select-none">
           <div className="relative mb-5 flex items-center justify-center">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600/30 to-indigo-600/30 border border-blue-500/30 flex items-center justify-center shadow-lg shadow-blue-500/10 animate-pulse">
-              <Sparkles className="w-8 h-8 text-blue-400 animate-spin-slow" />
+            <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shadow-lg animate-pulse">
+              <Sparkles className="w-8 h-8 text-amber-400" />
             </div>
           </div>
           <h3 className="text-base font-semibold text-white mb-1.5">
-            Optimizing Stream for Ultra-Smooth Playback
+            Preparing Media Stream
           </h3>
           <p className="text-xs text-sid-400 max-w-md mb-5 leading-relaxed">
-            {prepProgress?.status || 'Analyzing video container and preparing hardware-accelerated stream...'}
+            {prepProgress?.status || 'Analyzing container and audio/video codecs...'}
           </p>
 
           <div className="w-64 bg-sid-900 border border-white/[0.08] rounded-full h-2.5 overflow-hidden p-0.5 mb-3 shadow-inner">
             <div
-              className="bg-gradient-to-r from-blue-500 to-indigo-500 h-full rounded-full transition-all duration-300"
+              className="bg-gradient-to-r from-amber-600 to-amber-400 h-full rounded-full transition-all duration-300"
               style={{ width: `${prepProgress?.percent || 5}%` }}
             />
           </div>
-          <span className="text-[11px] font-mono text-sid-400">
-            {prepProgress?.percent ? `${prepProgress.percent}%` : 'Processing...'}
-          </span>
+          <div className="flex items-center gap-4">
+            <span className="text-[11px] font-mono text-sid-400">
+              {prepProgress?.percent ? `${prepProgress.percent}%` : 'Processing...'}
+            </span>
+            <button
+              onClick={() => {
+                window.electronAPI?.media.cancelTransmux(currentVideo.id).catch(() => {})
+                setIsPreparing(false)
+                closePlayer()
+              }}
+              className="px-3 py-1 rounded-lg bg-sid-800 hover:bg-sid-700 text-sid-200 text-xs transition-colors"
+            >
+              Cancel (Esc)
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Playback Error Alert */}
+      {/* Playback Error */}
       {playError && !isPreparing && (
         <div className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center p-6 text-center z-40">
           <AlertTriangle className="w-12 h-12 text-amber-500 mb-3" />
           <h3 className="text-base font-semibold text-white mb-2">Video Playback Issue</h3>
           <p className="text-xs text-sid-400 max-w-md mb-6 leading-relaxed">{playError}</p>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               onClick={() => handleForceRemux()}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors shadow-lg shadow-indigo-600/30"
+              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition-colors shadow-lg"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Try Remux Optimization</span>
+              <span>Convert to Compatible MP4</span>
             </button>
             <button
-              onClick={() => window.electronAPI?.dialogs.showItemInFolder(currentVideo.path)}
+              onClick={() => window.electronAPI?.dialogs.showItemInFolder(currentVideo.id)}
               className="px-4 py-2 rounded-lg bg-sid-800 hover:bg-sid-700 text-sid-200 text-xs font-medium transition-colors"
             >
               Open in Explorer
             </button>
             <button
               onClick={closePlayer}
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+              className="px-4 py-2 rounded-lg bg-sid-900 hover:bg-sid-800 border border-white/10 text-white text-xs font-medium transition-colors"
             >
               Back to Library
             </button>
@@ -903,7 +879,6 @@ export const VideoPlayer: React.FC = () => {
         </div>
       )}
 
-      {/* Right Click Context Menu */}
       {contextMenuPos && (
         <ContextMenu
           x={contextMenuPos.x}
@@ -912,7 +887,6 @@ export const VideoPlayer: React.FC = () => {
         />
       )}
 
-      {/* Technical Media Stats Modal */}
       {showInfoModal && <VideoInfoModal />}
     </div>
   )

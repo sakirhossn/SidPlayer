@@ -34,21 +34,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onOpenCommandPalette }) => {
   }
 
   return (
-    <div className="h-10 bg-sid-950/90 border-b border-white/[0.06] flex items-center justify-between px-3 text-xs select-none app-drag-region z-50">
-      {/* Brand & App Icon */}
+    <div className="h-10 bg-sid-950/95 border-b border-white/[0.07] flex items-center justify-between px-3 text-xs select-none app-drag-region z-50">
       <div className="flex items-center gap-2 app-no-drag">
-        <div className="w-5 h-5 rounded bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/30">
+        <div className="w-5 h-5 rounded bg-gradient-to-br from-amber-500 to-amber-700 flex items-center justify-center text-zinc-950 shadow-sm shadow-amber-900/40">
           <Play className="w-3 h-3 fill-current ml-0.5" />
         </div>
-        <span className="font-semibold tracking-wide text-sid-200 text-sm">SidPlayer</span>
-        <span className="text-[10px] text-blue-400/80 bg-blue-500/10 px-1.5 py-0.5 rounded font-mono font-medium">PRO</span>
+        <span className="font-semibold tracking-wide text-sid-100 text-sm">SidPlayer</span>
       </div>
 
-      {/* Center Title or Quick Search */}
       <div className="flex-1 flex items-center justify-center max-w-md mx-4 app-no-drag">
         {currentVideo ? (
           <div className="flex items-center gap-1.5 text-sid-300 font-medium truncate text-xs">
-            <Film className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+            <Film className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span className="truncate">{currentVideo.title}</span>
           </div>
         ) : (
@@ -57,11 +54,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onOpenCommandPalette }) => {
               e.stopPropagation()
               onOpenCommandPalette()
             }}
-            className="w-full h-6 px-3 rounded-md bg-sid-900 border border-white/[0.08] hover:border-white/20 text-sid-400 hover:text-sid-200 flex items-center justify-between transition-colors app-no-drag group cursor-pointer text-xs"
+            aria-label="Search videos or open command palette"
+            className="w-full h-6 px-3 rounded-md bg-sid-900 border border-white/[0.08] hover:border-amber-500/40 text-sid-400 hover:text-sid-200 flex items-center justify-between transition-colors app-no-drag group cursor-pointer text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
           >
             <div className="flex items-center gap-2">
-              <Search className="w-3 h-3 text-sid-500 group-hover:text-blue-400 transition-colors" />
-              <span>Search videos or press Ctrl+K...</span>
+              <Search className="w-3 h-3 text-sid-500 group-hover:text-amber-400 transition-colors" />
+              <span>Search videos or commands...</span>
             </div>
             <kbd className="text-[10px] bg-sid-800 px-1.5 py-0.5 rounded text-sid-400 border border-white/[0.06]">
               Ctrl K
@@ -70,10 +68,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onOpenCommandPalette }) => {
         )}
       </div>
 
-      {/* Windows Native-style Window Controls */}
       <div className="flex items-center app-no-drag">
         <button
           onClick={handleMinimize}
+          aria-label="Minimize window"
           className="w-10 h-10 flex items-center justify-center text-sid-400 hover:text-white hover:bg-white/[0.08] transition-colors app-no-drag cursor-pointer"
           title="Minimize"
         >
@@ -81,6 +79,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onOpenCommandPalette }) => {
         </button>
         <button
           onClick={handleMaximize}
+          aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
           className="w-10 h-10 flex items-center justify-center text-sid-400 hover:text-white hover:bg-white/[0.08] transition-colors app-no-drag cursor-pointer"
           title={isMaximized ? 'Restore' : 'Maximize'}
         >
@@ -92,7 +91,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onOpenCommandPalette }) => {
         </button>
         <button
           onClick={handleClose}
-          className="w-10 h-10 flex items-center justify-center text-sid-400 hover:text-white hover:bg-red-600 transition-colors app-no-drag cursor-pointer"
+          aria-label="Close window"
+          className="w-10 h-10 flex items-center justify-center text-sid-400 hover:text-white hover:bg-rose-600 transition-colors app-no-drag cursor-pointer"
           title="Close"
         >
           <X className="w-4 h-4 pointer-events-none" />

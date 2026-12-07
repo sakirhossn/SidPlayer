@@ -30,11 +30,10 @@ export const PlaylistsView: React.FC = () => {
     }
   }
 
-  // If a playlist is selected, show details
   if (activePlaylist) {
     const playlistVideos = activePlaylist.videoIds
       .map((id) => videos.find((v) => v.id === id))
-      .filter((v): v is NonNullable<typeof v> => v !== undefined)
+      .filter((v): v is NonNullable<typeof v> => v !== undefined && !v.isLocked)
 
     const totalDuration = playlistVideos.reduce((acc, v) => acc + v.duration, 0)
 
@@ -49,18 +48,18 @@ export const PlaylistsView: React.FC = () => {
 
     return (
       <div className="flex-1 overflow-y-auto p-6 space-y-6 select-none">
-        {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setActiveTab('playlists', null)}
+              aria-label="Back to playlists"
               className="p-2 rounded-xl bg-sid-900 hover:bg-sid-850 text-sid-300 hover:text-white transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
               <div className="flex items-center gap-2">
-                <ListMusic className="w-5 h-5 text-blue-400" />
+                <ListMusic className="w-5 h-5 text-amber-400" />
                 <h1 className="text-xl font-bold text-white">{activePlaylist.name}</h1>
               </div>
               {activePlaylist.description && (
@@ -78,7 +77,7 @@ export const PlaylistsView: React.FC = () => {
             <button
               onClick={() => handlePlayAll(false)}
               disabled={playlistVideos.length === 0}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-medium text-xs shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs shadow-md transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4 fill-current ml-0.5" />
               <span>Play All</span>
@@ -88,11 +87,12 @@ export const PlaylistsView: React.FC = () => {
               disabled={playlistVideos.length === 0}
               className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sid-900 hover:bg-sid-850 disabled:opacity-40 text-sid-300 hover:text-white border border-white/[0.08] font-medium text-xs transition-colors cursor-pointer"
             >
-              <Shuffle className="w-4 h-4 text-cyan-400" />
+              <Shuffle className="w-4 h-4 text-amber-400" />
               <span>Shuffle</span>
             </button>
             <button
               onClick={() => deletePlaylist(activePlaylist.id)}
+              aria-label="Delete playlist"
               className="p-2 rounded-xl bg-sid-900 hover:bg-rose-600/20 text-sid-400 hover:text-rose-400 border border-white/[0.08] transition-colors"
               title="Delete Playlist"
             >
@@ -101,7 +101,6 @@ export const PlaylistsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Video List */}
         {playlistVideos.length > 0 ? (
           <div className="bg-sid-900/60 border border-white/[0.06] rounded-xl overflow-hidden divide-y divide-white/[0.04]">
             {playlistVideos.map((video, idx) => (
@@ -120,7 +119,7 @@ export const PlaylistsView: React.FC = () => {
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-xs font-medium text-sid-200 group-hover:text-blue-400 truncate">
+                    <h4 className="text-xs font-medium text-sid-200 group-hover:text-amber-400 truncate">
                       {video.title}
                     </h4>
                     <p className="text-[11px] text-sid-500 truncate mt-0.5">{video.folder}</p>
@@ -134,6 +133,7 @@ export const PlaylistsView: React.FC = () => {
                       e.stopPropagation()
                       removeVideoFromPlaylist(activePlaylist.id, video.id)
                     }}
+                    aria-label="Remove from playlist"
                     className="p-1 rounded text-sid-500 hover:text-rose-400"
                     title="Remove from Playlist"
                   >
@@ -148,7 +148,7 @@ export const PlaylistsView: React.FC = () => {
             <Film className="w-12 h-12 mx-auto mb-3 text-sid-600" />
             <p className="text-xs">No videos in this playlist yet.</p>
             <p className="text-[11px] text-sid-600 mt-1">
-              Add videos from the Videos page using the more menu on any video card.
+              Add videos from the Videos page using the options menu on any video card.
             </p>
           </div>
         )}
@@ -156,17 +156,16 @@ export const PlaylistsView: React.FC = () => {
     )
   }
 
-  // Playlist Overview List
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6 select-none">
       <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
         <div>
           <h1 className="text-xl font-bold text-white">Playlists</h1>
-          <p className="text-xs text-sid-400 mt-0.5">Organize and queue your favorite media collections</p>
+          <p className="text-xs text-sid-400 mt-0.5">Organize and queue your local media collections</p>
         </div>
         <button
           onClick={() => setNewModalOpen(true)}
-          className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+          className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs shadow-md transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Playlist</span>
@@ -179,16 +178,16 @@ export const PlaylistsView: React.FC = () => {
             <div
               key={pl.id}
               onClick={() => setActiveTab('playlists', pl.id)}
-              className="group bg-sid-900 border border-white/[0.06] hover:border-white/20 rounded-xl p-4 cursor-pointer transition-all hover:shadow-xl hover:shadow-black/40 hover:-translate-y-0.5 flex flex-col justify-between h-40"
+              className="group bg-sid-900 border border-white/[0.06] hover:border-amber-500/35 rounded-xl p-4 cursor-pointer transition-all hover:shadow-xl hover:shadow-black/40 hover:-translate-y-0.5 flex flex-col justify-between h-40"
             >
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/12 text-amber-400 flex items-center justify-center">
                     <ListMusic className="w-4 h-4" />
                   </div>
                   <span className="text-[11px] text-sid-500 font-mono">{pl.videoIds.length} videos</span>
                 </div>
-                <h3 className="text-sm font-semibold text-white group-hover:text-blue-400 transition-colors truncate">
+                <h3 className="text-sm font-semibold text-white group-hover:text-amber-400 transition-colors truncate">
                   {pl.name}
                 </h3>
                 {pl.description && (
@@ -198,7 +197,7 @@ export const PlaylistsView: React.FC = () => {
 
               <div className="flex items-center justify-between pt-2 border-t border-white/[0.04] text-[10px] text-sid-500">
                 <span>Updated {formatDate(pl.updatedAt)}</span>
-                <span className="text-blue-400 group-hover:translate-x-1 transition-transform">View →</span>
+                <span className="text-amber-400 group-hover:translate-x-1 transition-transform">View →</span>
               </div>
             </div>
           ))}
@@ -208,22 +207,21 @@ export const PlaylistsView: React.FC = () => {
           <ListMusic className="w-12 h-12 mx-auto mb-3 text-sid-600" />
           <h3 className="text-sm font-semibold text-sid-300 mb-1">No playlists yet</h3>
           <p className="text-xs max-w-sm mx-auto mb-4">
-            Create a custom playlist to group your series, movies, or workout videos together.
+            Create a custom playlist to group your series, movies, or clips together.
           </p>
           <button
             onClick={() => setNewModalOpen(true)}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
           >
             Create your first playlist
           </button>
         </div>
       )}
 
-      {/* New Playlist Modal */}
       {newModalOpen && (
         <div
           onClick={() => setNewModalOpen(false)}
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
+          className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -239,8 +237,8 @@ export const PlaylistsView: React.FC = () => {
                   autoFocus
                   value={playlistName}
                   onChange={(e) => setPlaylistName(e.target.value)}
-                  placeholder="e.g., Sci-Fi Favorites, Chill Beats..."
-                  className="w-full h-9 px-3 bg-sid-950 border border-white/[0.08] focus:border-blue-500 rounded-lg text-white focus:outline-none"
+                  placeholder="e.g., Sci-Fi Favorites, Reference Clips..."
+                  className="w-full h-9 px-3 bg-sid-950 border border-white/[0.08] focus:border-amber-500 rounded-lg text-white focus:outline-none"
                 />
               </div>
 
@@ -251,7 +249,7 @@ export const PlaylistsView: React.FC = () => {
                   onChange={(e) => setPlaylistDesc(e.target.value)}
                   placeholder="What is this playlist about?"
                   rows={3}
-                  className="w-full p-3 bg-sid-950 border border-white/[0.08] focus:border-blue-500 rounded-lg text-white focus:outline-none resize-none"
+                  className="w-full p-3 bg-sid-950 border border-white/[0.08] focus:border-amber-500 rounded-lg text-white focus:outline-none resize-none"
                 />
               </div>
 
@@ -265,7 +263,7 @@ export const PlaylistsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium shadow-md shadow-blue-500/20"
+                  className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold shadow-md"
                 >
                   Create
                 </button>

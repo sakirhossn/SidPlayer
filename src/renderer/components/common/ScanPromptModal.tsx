@@ -10,7 +10,7 @@ export const ScanPromptModal: React.FC = () => {
   return (
     <div
       onClick={closeScanModal}
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in select-none"
+      className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -18,13 +18,14 @@ export const ScanPromptModal: React.FC = () => {
       >
         <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] mb-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/12 text-amber-400 flex items-center justify-center">
               <FolderSearch className="w-4 h-4" />
             </div>
             <h3 className="text-sm font-semibold text-white">Scan Video Folder</h3>
           </div>
           <button
             onClick={closeScanModal}
+            aria-label="Close scan dialog"
             className="p-1 rounded-lg text-sid-400 hover:text-white hover:bg-white/10"
           >
             <X className="w-4 h-4" />
@@ -32,7 +33,7 @@ export const ScanPromptModal: React.FC = () => {
         </div>
 
         <p className="text-sid-400 mb-2">Folder selected for indexing:</p>
-        <div className="p-2.5 rounded-lg bg-sid-950 font-mono text-[11px] text-sid-300 break-all border border-white/[0.04] mb-6">
+        <div className="p-2.5 rounded-lg bg-sid-950 font-mono text-[11px] text-sid-300 break-all border border-white/[0.05] mb-6">
           {pendingScanFolder}
         </div>
 
@@ -41,13 +42,13 @@ export const ScanPromptModal: React.FC = () => {
         <div className="flex flex-col gap-2.5">
           <button
             onClick={() => startFolderScan(true)}
-            className="flex items-center justify-between p-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+            className="flex items-center justify-between p-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold shadow-md transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2.5">
               <FolderTree className="w-4 h-4" />
               <span>Yes, Scan All Subfolders (Recursive)</span>
             </div>
-            <span className="text-[10px] bg-blue-700 px-2 py-0.5 rounded">Recommended</span>
+            <span className="text-[10px] bg-zinc-950/15 px-2 py-0.5 rounded font-semibold">Recommended</span>
           </button>
 
           <button

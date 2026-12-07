@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from 'react'
-import { X, Info, HardDrive, Cpu, Volume2, ShieldCheck, Film, Bookmark as BookmarkIcon, Trash2 } from 'lucide-react'
+import { X, Info, HardDrive, Cpu, Volume2, Film, Bookmark as BookmarkIcon, Trash2, List } from 'lucide-react'
 import { usePlayerStore, toggleInfoModal, seek, removeBookmark } from '../../stores/usePlayerStore'
 import { formatDuration, formatFileSize, formatBitrate } from '../../utils/formatters'
+import { MediaDiagnostics } from '../../../shared/types'
 
 export const VideoInfoModal: React.FC = () => {
-  const { currentVideo, videoElement, currentTime, bufferedEnd, playbackRate } = usePlayerStore()
+  const { currentVideo, videoElement, currentTime, bufferedEnd, playbackRate, playbackMode } = usePlayerStore()
   const [droppedFrames, setDroppedFrames] = useState(0)
   const [totalFrames, setTotalFrames] = useState(0)
+  const [diagnostics, setDiagnostics] = useState<MediaDiagnostics | null>(null)
 
   useEffect(() => {
+    window.electronAPI?.app?.getDiagnostics().then(setDiagnostics).catch(() => {})
     const interval = setInterval(() => {
       if (videoElement && (videoElement as any).getVideoPlaybackQuality) {
         const quality = (videoElement as any).getVideoPlaybackQuality()
@@ -27,32 +30,30 @@ export const VideoInfoModal: React.FC = () => {
   return (
     <div
       onClick={toggleInfoModal}
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
+      className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-sid-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden p-6 text-xs text-sid-300 select-none animate-scale-in"
       >
-        {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-white/[0.08] mb-4">
           <div className="flex items-center gap-2">
-            <Info className="w-4 h-4 text-blue-400" />
-            <span className="text-sm font-semibold text-white">Media Technical Statistics</span>
+            <Info className="w-4 h-4 text-amber-400" />
+            <span className="text-sm font-semibold text-white">Media Technical Diagnostics</span>
           </div>
           <button
             onClick={toggleInfoModal}
+            aria-label="Close media diagnostics"
             className="p-1 rounded-lg text-sid-400 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Content Grid */}
         <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
-          {/* File Section */}
-          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.04]">
+          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
             <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
-              <HardDrive className="w-3.5 h-3.5 text-blue-400" />
+              <HardDrive className="w-3.5 h-3.5 text-amber-400" />
               <span>File Details</span>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -79,10 +80,9 @@ export const VideoInfoModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Video Stream */}
-          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.04]">
+          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
             <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
-              <Film className="w-3.5 h-3.5 text-indigo-400" />
+              <Film className="w-3.5 h-3.5 text-amber-400" />
               <span>Video Stream</span>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -105,8 +105,7 @@ export const VideoInfoModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Audio Stream */}
-          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.04]">
+          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
             <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
               <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
               <span>Audio Stream</span>
@@ -135,13 +134,16 @@ export const VideoInfoModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Realtime Playback Stats */}
-          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.04]">
+          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
             <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
               <Cpu className="w-3.5 h-3.5 text-amber-400" />
               <span>Real-Time Engine Diagnostics</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-[11px]">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+              <div>
+                <span className="text-sid-500">Pipeline: </span>
+                <span className="text-amber-400 font-mono uppercase">{playbackMode}</span>
+              </div>
               <div>
                 <span className="text-sid-500">Buffer Ahead: </span>
                 <span className="text-emerald-400 font-mono font-semibold">{bufferAhead}s</span>
@@ -154,11 +156,48 @@ export const VideoInfoModal: React.FC = () => {
                 <span className="text-sid-500">Speed: </span>
                 <span className="text-white font-mono">{playbackRate}x</span>
               </div>
+              <div>
+                <span className="text-sid-500">FFmpeg: </span>
+                <span className={`font-mono ${diagnostics?.ffmpeg.available ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {diagnostics ? (diagnostics.ffmpeg.available ? diagnostics.ffmpeg.provenance : 'missing') : '...'}
+                </span>
+              </div>
+              <div>
+                <span className="text-sid-500">FFprobe: </span>
+                <span className={`font-mono ${diagnostics?.ffprobe.available ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {diagnostics ? (diagnostics.ffprobe.available ? diagnostics.ffprobe.provenance : 'missing') : '...'}
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* Bookmarks Section */}
-          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.04]">
+          {currentVideo.chapters && currentVideo.chapters.length > 0 && (
+            <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
+              <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
+                <List className="w-3.5 h-3.5 text-amber-400" />
+                <span>Chapters ({currentVideo.chapters.length})</span>
+              </div>
+              <div className="space-y-1 max-h-36 overflow-y-auto">
+                {currentVideo.chapters.map((ch) => (
+                  <button
+                    key={ch.id}
+                    onClick={() => {
+                      seek(ch.startTime)
+                      toggleInfoModal()
+                    }}
+                    className="w-full flex items-center justify-between p-2 rounded-lg bg-white/[0.03] hover:bg-amber-500/15 text-left transition-colors"
+                  >
+                    <span className="text-white truncate">{ch.title}</span>
+                    <span className="font-mono text-amber-400 text-[10px] shrink-0 ml-2">
+                      {formatDuration(ch.startTime, currentVideo.duration)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-sid-950/60 p-3 rounded-xl border border-white/[0.05]">
             <div className="flex items-center gap-2 text-sid-200 font-medium mb-2">
               <BookmarkIcon className="w-3.5 h-3.5 text-amber-400" />
               <span>Bookmarks ({currentVideo.bookmarks?.length || 0})</span>
@@ -182,13 +221,14 @@ export const VideoInfoModal: React.FC = () => {
                           seek(bm.time)
                           toggleInfoModal()
                         }}
-                        className="px-2 py-0.5 rounded bg-blue-600/30 text-blue-400 hover:bg-blue-600 hover:text-white transition-colors"
+                        className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 hover:bg-amber-500 hover:text-zinc-950 font-medium transition-colors"
                       >
                         Jump
                       </button>
                       <button
                         onClick={() => removeBookmark(bm.id)}
-                        className="p-1 rounded text-red-400 hover:bg-red-500/20 transition-colors"
+                        aria-label="Delete bookmark"
+                        className="p-1 rounded text-rose-400 hover:bg-rose-500/20 transition-colors"
                         title="Delete Bookmark"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -201,12 +241,11 @@ export const VideoInfoModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Footer */}
         <div className="pt-4 mt-4 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-sid-500">
           <span>Press <kbd className="bg-sid-800 text-sid-300 px-1 py-0.5 rounded font-mono">I</kbd> or <kbd className="bg-sid-800 text-sid-300 px-1 py-0.5 rounded font-mono">Esc</kbd> to close</span>
           <button
             onClick={toggleInfoModal}
-            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors"
+            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold transition-colors"
           >
             Done
           </button>

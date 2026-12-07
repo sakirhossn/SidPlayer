@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { VideoItem, Playlist, WatchHistoryItem, ScanProgress } from '../../shared/types'
+import { VideoItem, Playlist, WatchHistoryItem, ScanProgress, FolderLockActionResult } from '../../shared/types'
 import { showToast } from './useToastStore'
 
 export type NavTab = 'home' | 'videos' | 'folders' | 'playlists' | 'favorites' | 'history' | 'continue-watching' | 'settings'
@@ -49,14 +49,16 @@ function notify() {
 export async function loadLibrary(): Promise<void> {
   if (!window.electronAPI) return
   try {
-    const [videos, playlists, history] = await Promise.all([
+    const [videos, playlists, history, unlockedFolders] = await Promise.all([
       window.electronAPI.db.getVideos(),
       window.electronAPI.db.getPlaylists(),
-      window.electronAPI.db.getHistory()
+      window.electronAPI.db.getHistory(),
+      window.electronAPI.db.getUnlockedFolders()
     ])
     libraryState.videos = videos || []
     libraryState.playlists = playlists || []
     libraryState.history = history || []
+    libraryState.unlockedFolders = unlockedFolders || []
     notify()
   } catch (err) {
     console.error('Failed to load library:', err)
@@ -87,6 +89,13 @@ export function setFilterOption(filter: FilterOption): void {
 export function setViewMode(mode: 'grid' | 'list'): void {
   libraryState.viewMode = mode
   notify()
+}
+
+export function updateScanProgress(progress: ScanProgress): void {
+  if (libraryState.isScanning) {
+    libraryState.scanProgress = progress
+    notify()
+  }
 }
 
 export function openScanModal(folderPath: string): void {
@@ -170,8 +179,8 @@ export async function relinkMissingVideo(id: string, newPath: string): Promise<v
     } else {
       showToast('Could not relink: file does not exist', 'error')
     }
-  } catch (err) {
-    showToast('Error relinking file', 'error')
+  } catch (err: any) {
+    showToast(err?.message || 'Error relinking file', 'error')
   }
 }
 
@@ -247,16 +256,25 @@ export async function clearWatchHistory(): Promise<void> {
   }
 }
 
-export function unlockFolder(folderPath: string): void {
-  if (!libraryState.unlockedFolders.includes(folderPath)) {
-    libraryState.unlockedFolders = [...libraryState.unlockedFolders, folderPath]
-    notify()
+export async function unlockFolderWithPin(folderPath: string, pin: string): Promise<FolderLockActionResult> {
+  if (!window.electronAPI) return { success: false, error: 'Unavailable' }
+  const res = await window.electronAPI.db.unlockFolder(folderPath, pin)
+  if (res.success) {
+    await loadLibrary()
   }
+  return res
 }
 
-export function lockFolder(folderPath: string): void {
-  libraryState.unlockedFolders = libraryState.unlockedFolders.filter((f) => f !== folderPath)
-  notify()
+export async function lockFolderInMain(folderPath: string): Promise<void> {
+  if (!window.electronAPI) return
+  await window.electronAPI.db.lockFolder(folderPath)
+  await loadLibrary()
+}
+
+export async function lockAllFoldersInMain(): Promise<void> {
+  if (!window.electronAPI) return
+  await window.electronAPI.db.lockAllFolders()
+  await loadLibrary()
 }
 
 export function useLibraryStore(): LibraryState {

@@ -11,33 +11,34 @@ interface LibraryViewProps {
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenFile, onOpenFolder, onRelink }) => {
-  const { videos, searchQuery, sortOption, filterOption, viewMode } = useLibraryStore()
+  const { videos, searchQuery, sortOption, filterOption, viewMode, activeTab } = useLibraryStore()
 
   const filteredVideos = useMemo(() => {
-    let result = [...videos]
+    let result = activeTab === 'continue-watching'
+      ? videos.filter((v) => !v.isLocked && v.resumePosition > 10 && !v.completed)
+      : [...videos]
 
-    // 1. Search Query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase()
-      result = result.filter(
-        (v) =>
+      result = result.filter((v) => {
+        if (v.isLocked) return false
+        return (
           v.title.toLowerCase().includes(q) ||
           v.filename.toLowerCase().includes(q) ||
           v.format.toLowerCase().includes(q) ||
           v.folder.toLowerCase().includes(q)
-      )
+        )
+      })
     }
 
-    // 2. Filter Category
     if (filterOption === 'unwatched') {
-      result = result.filter((v) => !v.completed && v.playCount === 0)
+      result = result.filter((v) => !v.isLocked && !v.completed && v.playCount === 0)
     } else if (filterOption === 'favorites') {
-      result = result.filter((v) => v.isFavorite)
+      result = result.filter((v) => !v.isLocked && v.isFavorite)
     } else if (filterOption === 'large') {
-      result = result.filter((v) => v.size >= 1024 * 1024 * 1024) // >= 1GB
+      result = result.filter((v) => !v.isLocked && v.size >= 1024 * 1024 * 1024)
     }
 
-    // 3. Sorting
     result.sort((a, b) => {
       switch (sortOption) {
         case 'name':
@@ -57,7 +58,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onOpenFile, onOpenFold
     })
 
     return result
-  }, [videos, searchQuery, sortOption, filterOption])
+  }, [videos, searchQuery, sortOption, filterOption, activeTab])
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">

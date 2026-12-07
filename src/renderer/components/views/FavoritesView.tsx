@@ -10,7 +10,7 @@ interface FavoritesViewProps {
 
 export const FavoritesView: React.FC<FavoritesViewProps> = ({ onRelink }) => {
   const { videos, viewMode } = useLibraryStore()
-  const favoriteVideos = videos.filter((v) => v.isFavorite)
+  const favoriteVideos = videos.filter((v) => v.isFavorite && !v.isLocked)
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden p-4 select-none">
@@ -28,7 +28,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({ onRelink }) => {
         videos={favoriteVideos}
         viewMode={viewMode}
         emptyTitle="No favorite videos yet"
-        emptyDescription="Click the heart icon on any video card to quickly access your favorite movies and shows here."
+        emptyDescription="Click the heart icon on any video card to quickly access your favorite videos here."
         onRelink={onRelink}
       />
     </div>

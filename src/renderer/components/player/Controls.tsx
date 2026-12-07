@@ -13,21 +13,20 @@ import {
   Minimize,
   PictureInPicture,
   Subtitles,
-  Gauge,
   Layers,
   Repeat,
   Camera,
   Info,
-  Sliders,
-  ChevronDown,
   Plus,
   Headphones,
   Bookmark as BookmarkIcon,
-  Pin
+  Pin,
+  List
 } from 'lucide-react'
 import {
   usePlayerStore,
   togglePlay,
+  seek,
   seekRelative,
   setVolume,
   toggleMute,
@@ -37,6 +36,7 @@ import {
   togglePiP,
   toggleABRepeatPoint,
   selectSubtitleTrack,
+  addCustomSubtitleTrack,
   adjustSubtitleDelay,
   captureScreenshot,
   toggleInfoModal,
@@ -45,6 +45,7 @@ import {
   setZoom,
   resetZoomPan,
   setAudioTrack,
+  setAudioDelay,
   toggleAudioNormalization,
   addBookmarkAtCurrentTime,
   toggleAlwaysOnTop
@@ -55,6 +56,7 @@ import { AspectRatioMode } from '@shared/types'
 
 export const Controls: React.FC = () => {
   const {
+    currentVideo,
     isPlaying,
     currentTime,
     duration,
@@ -70,10 +72,10 @@ export const Controls: React.FC = () => {
     subtitleDelay,
     audioTracks,
     activeAudioTrackId,
+    audioDelay,
     normalizeAudio,
     isAlwaysOnTop,
-    queue,
-    queueIndex
+    queue
   } = usePlayerStore()
 
   const [showTimeRemaining, setShowTimeRemaining] = useState(false)
@@ -82,45 +84,46 @@ export const Controls: React.FC = () => {
   const [audioMenuOpen, setAudioMenuOpen] = useState(false)
   const [aspectMenuOpen, setAspectMenuOpen] = useState(false)
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
+  const [chapterMenuOpen, setChapterMenuOpen] = useState(false)
+
+  const closeAllMenus = () => {
+    setSpeedMenuOpen(false)
+    setSubMenuOpen(false)
+    setAudioMenuOpen(false)
+    setAspectMenuOpen(false)
+    setZoomMenuOpen(false)
+    setChapterMenuOpen(false)
+  }
 
   const hasNext = queue.length > 1
   const hasPrev = queue.length > 1
+  const chapters = currentVideo?.chapters || []
 
   const speedOptions = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
   const aspectOptions: AspectRatioMode[] = ['original', '16:9', '4:3', '21:9', 'fill', 'stretch']
 
   const handleOpenExternalSubtitle = async () => {
     if (!window.electronAPI) return
-    const path = await window.electronAPI.dialogs.openSubtitleDialog()
-    if (path) {
-      const newTrack = {
-        id: 'ext_' + Date.now(),
-        label: 'External Subtitle',
-        language: 'Custom',
-        path,
-        format: 'srt' as any,
-        isExternal: true
-      }
-      selectSubtitleTrack(newTrack.id)
+    const subPath = await window.electronAPI.dialogs.openSubtitleDialog()
+    if (subPath) {
+      addCustomSubtitleTrack(subPath)
     }
   }
 
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="w-full bg-gradient-to-t from-black/95 via-black/80 to-transparent pt-8 pb-3 px-4 flex flex-col gap-2 transition-opacity duration-300 z-30 select-none"
+      className="w-full bg-gradient-to-t from-black/95 via-black/80 to-transparent pt-8 pb-3 px-3 md:px-4 flex flex-col gap-2 transition-opacity duration-300 z-30 select-none"
     >
-      {/* Top: Seek Bar */}
       <SeekBar />
 
-      {/* Bottom: Main Control Bar */}
-      <div className="flex items-center justify-between text-xs text-sid-300">
-        {/* Left Section: Playback, Skip, Volume, Time */}
-        <div className="flex items-center gap-2">
-          {/* Previous Video */}
+      <div className="flex items-center justify-between gap-2 text-xs text-sid-300">
+        {/* Left: Playback & Volume & Time */}
+        <div className="flex items-center gap-1 md:gap-2 min-w-0">
           <button
             onClick={playPrev}
             disabled={!hasPrev}
+            aria-label="Previous video"
             className={`p-1.5 rounded-lg transition-colors ${
               hasPrev ? 'hover:bg-white/10 hover:text-white' : 'opacity-30 cursor-not-allowed'
             }`}
@@ -129,19 +132,19 @@ export const Controls: React.FC = () => {
             <SkipBack className="w-4 h-4" />
           </button>
 
-          {/* Seek -5s */}
           <button
             onClick={() => seekRelative(-5)}
+            aria-label="Rewind 5 seconds"
             className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
             title="Rewind 5s (←)"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
 
-          {/* Play/Pause Button */}
           <button
             onClick={togglePlay}
-            className="w-9 h-9 rounded-full bg-white hover:bg-blue-400 text-sid-950 flex items-center justify-center shadow-lg transition-all transform hover:scale-105"
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="w-9 h-9 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-lg transition-all transform hover:scale-105 shrink-0"
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           >
             {isPlaying ? (
@@ -151,19 +154,19 @@ export const Controls: React.FC = () => {
             )}
           </button>
 
-          {/* Seek +5s */}
           <button
             onClick={() => seekRelative(5)}
+            aria-label="Forward 5 seconds"
             className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
             title="Forward 5s (→)"
           >
             <RotateCw className="w-4 h-4" />
           </button>
 
-          {/* Next Video */}
           <button
             onClick={playNext}
             disabled={!hasNext}
+            aria-label="Next video"
             className={`p-1.5 rounded-lg transition-colors ${
               hasNext ? 'hover:bg-white/10 hover:text-white' : 'opacity-30 cursor-not-allowed'
             }`}
@@ -172,10 +175,10 @@ export const Controls: React.FC = () => {
             <SkipForward className="w-4 h-4" />
           </button>
 
-          {/* Volume Group */}
-          <div className="flex items-center gap-2 group ml-2">
+          <div className="flex items-center gap-1.5 group ml-1">
             <button
               onClick={toggleMute}
+              aria-label={isMuted ? 'Unmute' : 'Mute'}
               className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
               title="Mute (M)"
             >
@@ -188,23 +191,22 @@ export const Controls: React.FC = () => {
               )}
             </button>
 
-            {/* Volume Slider on hover */}
             <div className="w-0 group-hover:w-20 overflow-hidden transition-all duration-200 flex items-center">
               <input
                 type="range"
                 min="0"
                 max="100"
+                aria-label="Volume"
                 value={isMuted ? 0 : volume}
                 onChange={(e) => setVolume(Number(e.target.value))}
-                className="w-20 h-1 bg-white/20 rounded cursor-pointer accent-blue-500"
+                className="w-20 h-1 bg-white/20 rounded cursor-pointer accent-amber-500"
               />
             </div>
           </div>
 
-          {/* Time Display */}
           <div
             onClick={() => setShowTimeRemaining(!showTimeRemaining)}
-            className="ml-2 font-mono text-[11px] text-sid-400 hover:text-sid-200 cursor-pointer transition-colors"
+            className="ml-1 font-mono text-[11px] text-sid-400 hover:text-sid-200 cursor-pointer transition-colors whitespace-nowrap"
             title="Click to toggle remaining time"
           >
             {showTimeRemaining ? (
@@ -217,11 +219,58 @@ export const Controls: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Section: Subtitles, Speed, Aspect, Loop, Info, PiP, Fullscreen */}
-        <div className="flex items-center gap-1.5">
-          {/* A-B Loop Toggle */}
+        {/* Right: Chapters, A-B, Subtitles, Audio, Speed, Aspect, Zoom, Bookmark, Snapshot, Stats, Pin, PiP, Fullscreen */}
+        <div className="flex items-center gap-1">
+          {chapters.length > 0 && (
+            <div className="relative">
+              <button
+                onClick={() => {
+                  const next = !chapterMenuOpen
+                  closeAllMenus()
+                  setChapterMenuOpen(next)
+                }}
+                aria-label="Chapters"
+                className={`p-1.5 rounded-lg transition-colors ${
+                  chapterMenuOpen ? 'text-amber-400 bg-white/10' : 'hover:bg-white/10 hover:text-white'
+                }`}
+                title="Chapters"
+              >
+                <List className="w-4 h-4" />
+              </button>
+
+              {chapterMenuOpen && (
+                <div className="absolute right-0 bottom-full mb-2 w-64 max-h-64 overflow-y-auto glass-dropdown rounded-xl p-2 z-50 text-xs shadow-2xl border border-white/10">
+                  <div className="px-2 py-1 text-sid-400 font-semibold text-[11px] border-b border-white/[0.06] mb-1">
+                    Chapters ({chapters.length})
+                  </div>
+                  {chapters.map((ch) => {
+                    const active = currentTime >= ch.startTime && currentTime < ch.endTime
+                    return (
+                      <button
+                        key={ch.id}
+                        onClick={() => {
+                          seek(ch.startTime)
+                          setChapterMenuOpen(false)
+                        }}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                          active ? 'bg-amber-500 text-zinc-950 font-semibold' : 'hover:bg-white/10 text-sid-300'
+                        }`}
+                      >
+                        <span className="truncate pr-2">{ch.title}</span>
+                        <span className={`font-mono text-[10px] shrink-0 ${active ? 'text-zinc-950' : 'text-sid-400'}`}>
+                          {formatDuration(ch.startTime, duration)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             onClick={toggleABRepeatPoint}
+            aria-label="A-B repeat loop"
             className={`p-1.5 rounded-lg transition-all ${
               abRepeat.enabled
                 ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
@@ -236,21 +285,21 @@ export const Controls: React.FC = () => {
           <div className="relative">
             <button
               onClick={() => {
-                setSubMenuOpen(!subMenuOpen)
-                setSpeedMenuOpen(false)
-                setAspectMenuOpen(false)
-                setZoomMenuOpen(false)
+                const next = !subMenuOpen
+                closeAllMenus()
+                setSubMenuOpen(next)
               }}
+              aria-label="Subtitles menu"
               className={`p-1.5 rounded-lg transition-colors ${
-                activeSubtitleId ? 'text-blue-400 bg-blue-500/10' : 'hover:bg-white/10 hover:text-white'
+                activeSubtitleId ? 'text-amber-400 bg-amber-500/12' : 'hover:bg-white/10 hover:text-white'
               }`}
-              title="Subtitles (S)"
+              title="Subtitles (C)"
             >
               <Subtitles className="w-4 h-4" />
             </button>
 
             {subMenuOpen && (
-              <div className="absolute right-0 bottom-full mb-2 w-56 glass-dropdown rounded-xl p-2 z-50 text-xs shadow-2xl border border-white/10">
+              <div className="absolute right-0 bottom-full mb-2 w-60 glass-dropdown rounded-xl p-2 z-50 text-xs shadow-2xl border border-white/10">
                 <div className="flex items-center justify-between px-2 py-1 text-sid-400 font-semibold text-[11px] border-b border-white/[0.06] mb-1">
                   <span>Subtitles</span>
                   {activeSubtitleId && (
@@ -280,7 +329,7 @@ export const Controls: React.FC = () => {
                     setSubMenuOpen(false)
                   }}
                   className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors ${
-                    activeSubtitleId === null ? 'bg-blue-600 text-white font-medium' : 'hover:bg-white/10 text-sid-300'
+                    activeSubtitleId === null ? 'bg-amber-500 text-zinc-950 font-semibold' : 'hover:bg-white/10 text-sid-300'
                   }`}
                 >
                   Off
@@ -294,7 +343,7 @@ export const Controls: React.FC = () => {
                       setSubMenuOpen(false)
                     }}
                     className={`w-full text-left px-2.5 py-1.5 rounded-lg truncate transition-colors ${
-                      activeSubtitleId === track.id ? 'bg-blue-600 text-white font-medium' : 'hover:bg-white/10 text-sid-300'
+                      activeSubtitleId === track.id ? 'bg-amber-500 text-zinc-950 font-semibold' : 'hover:bg-white/10 text-sid-300'
                     }`}
                   >
                     {track.label}
@@ -308,7 +357,7 @@ export const Controls: React.FC = () => {
                     handleOpenExternalSubtitle()
                     setSubMenuOpen(false)
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-blue-600/30 text-blue-400 hover:text-white transition-colors"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Load Subtitle File...</span>
@@ -317,26 +366,25 @@ export const Controls: React.FC = () => {
             )}
           </div>
 
-          {/* Audio Tracks & Loudness Normalizer Menu */}
+          {/* Audio Tracks, Audio Delay & Loudness Normalizer */}
           <div className="relative">
             <button
               onClick={() => {
-                setAudioMenuOpen(!audioMenuOpen)
-                setSubMenuOpen(false)
-                setSpeedMenuOpen(false)
-                setAspectMenuOpen(false)
-                setZoomMenuOpen(false)
+                const next = !audioMenuOpen
+                closeAllMenus()
+                setAudioMenuOpen(next)
               }}
+              aria-label="Audio tracks and processing"
               className={`p-1.5 rounded-lg hover:bg-white/10 transition-colors ${
-                audioMenuOpen ? 'text-blue-400 bg-white/10' : 'text-sid-300 hover:text-white'
+                audioMenuOpen ? 'text-amber-400 bg-white/10' : 'text-sid-300 hover:text-white'
               }`}
-              title="Audio Tracks & Loudness"
+              title="Audio Tracks, Delay & Loudness"
             >
               <Headphones className="w-4 h-4" />
             </button>
 
             {audioMenuOpen && (
-              <div className="absolute right-0 bottom-full mb-2 w-56 glass-dropdown rounded-xl p-2 z-50 text-xs shadow-2xl border border-white/10">
+              <div className="absolute right-0 bottom-full mb-2 w-60 glass-dropdown rounded-xl p-2 z-50 text-xs shadow-2xl border border-white/10">
                 <div className="px-2 py-1 text-sid-400 font-semibold text-[11px]">Audio Tracks</div>
 
                 {audioTracks.length === 0 ? (
@@ -351,7 +399,7 @@ export const Controls: React.FC = () => {
                       }}
                       className={`w-full text-left px-2.5 py-1.5 rounded-lg truncate transition-colors ${
                         activeAudioTrackId === t.id
-                          ? 'bg-blue-600 text-white font-medium'
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
                           : 'hover:bg-white/10 text-sid-300'
                       }`}
                     >
@@ -362,14 +410,32 @@ export const Controls: React.FC = () => {
 
                 <div className="h-px bg-white/[0.08] my-1.5" />
 
+                <div className="px-2.5 py-1 space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-sid-400">Audio Delay</span>
+                    <span className="font-mono text-amber-400">+{Math.round(audioDelay * 1000)} ms</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.05"
+                    value={audioDelay}
+                    onChange={(e) => setAudioDelay(parseFloat(e.target.value))}
+                    className="w-full h-1 bg-white/20 rounded cursor-pointer accent-amber-500"
+                  />
+                </div>
+
+                <div className="h-px bg-white/[0.08] my-1.5" />
+
                 <button
                   onClick={() => toggleAudioNormalization()}
                   className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
                     normalizeAudio ? 'bg-emerald-600/30 text-emerald-300' : 'hover:bg-white/10 text-sid-300'
                   }`}
-                  title="Even out quiet dialogues and loud explosions"
+                  title="Web Audio DynamicsCompressor to level quiet dialogue and loud peaks"
                 >
-                  <span className="font-medium">Loudness Normalizer</span>
+                  <span className="font-medium">Loudness Compressor</span>
                   <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-white/10">
                     {normalizeAudio ? 'ON' : 'OFF'}
                   </span>
@@ -378,16 +444,15 @@ export const Controls: React.FC = () => {
             )}
           </div>
 
-          {/* Playback Speed Menu */}
+          {/* Playback Speed */}
           <div className="relative">
             <button
               onClick={() => {
-                setSpeedMenuOpen(!speedMenuOpen)
-                setSubMenuOpen(false)
-                setAudioMenuOpen(false)
-                setAspectMenuOpen(false)
-                setZoomMenuOpen(false)
+                const next = !speedMenuOpen
+                closeAllMenus()
+                setSpeedMenuOpen(next)
               }}
+              aria-label="Playback speed"
               className="px-2 py-1 rounded-lg hover:bg-white/10 hover:text-white font-mono text-[11px] font-medium transition-colors"
               title="Playback Speed ([ / ])"
             >
@@ -407,7 +472,7 @@ export const Controls: React.FC = () => {
                       }}
                       className={`py-1 rounded text-center font-mono text-[11px] transition-colors ${
                         playbackRate === s
-                          ? 'bg-blue-600 text-white font-semibold'
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
                           : 'bg-sid-800 text-sid-400 hover:text-white hover:bg-sid-700'
                       }`}
                     >
@@ -419,16 +484,15 @@ export const Controls: React.FC = () => {
             )}
           </div>
 
-          {/* Aspect Ratio Menu */}
+          {/* Aspect Ratio */}
           <div className="relative">
             <button
               onClick={() => {
-                setAspectMenuOpen(!aspectMenuOpen)
-                setSpeedMenuOpen(false)
-                setSubMenuOpen(false)
-                setAudioMenuOpen(false)
-                setZoomMenuOpen(false)
+                const next = !aspectMenuOpen
+                closeAllMenus()
+                setAspectMenuOpen(next)
               }}
+              aria-label="Aspect ratio"
               className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
               title="Aspect Ratio"
             >
@@ -448,7 +512,7 @@ export const Controls: React.FC = () => {
                       }}
                       className={`px-2 py-1 rounded text-left uppercase font-mono text-[11px] transition-colors ${
                         aspectRatio === m
-                          ? 'bg-blue-600 text-white font-semibold'
+                          ? 'bg-amber-500 text-zinc-950 font-semibold'
                           : 'hover:bg-white/10 text-sid-400 hover:text-white'
                       }`}
                     >
@@ -460,16 +524,15 @@ export const Controls: React.FC = () => {
             )}
           </div>
 
-          {/* Zoom & Pan Menu */}
-          <div className="relative">
+          {/* Zoom & Pan */}
+          <div className="relative hidden sm:block">
             <button
               onClick={() => {
-                setZoomMenuOpen(!zoomMenuOpen)
-                setSpeedMenuOpen(false)
-                setSubMenuOpen(false)
-                setAudioMenuOpen(false)
-                setAspectMenuOpen(false)
+                const next = !zoomMenuOpen
+                closeAllMenus()
+                setZoomMenuOpen(next)
               }}
+              aria-label="Zoom scale"
               className={`px-2 py-1 rounded-lg hover:bg-white/10 hover:text-white font-mono text-[11px] font-medium transition-colors ${
                 zoom !== 1.0 ? 'text-amber-400' : ''
               }`}
@@ -482,10 +545,7 @@ export const Controls: React.FC = () => {
               <div className="absolute right-0 bottom-full mb-2 w-48 glass-dropdown rounded-xl p-2.5 z-50 text-xs shadow-2xl border border-white/10">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-sid-400 font-semibold text-[11px]">Zoom Scale</span>
-                  <button
-                    onClick={resetZoomPan}
-                    className="text-[10px] text-blue-400 hover:underline"
-                  >
+                  <button onClick={resetZoomPan} className="text-[10px] text-amber-400 hover:underline">
                     Reset
                   </button>
                 </div>
@@ -496,7 +556,7 @@ export const Controls: React.FC = () => {
                   step="0.05"
                   value={zoom}
                   onChange={(e) => setZoom(parseFloat(e.target.value))}
-                  className="w-full h-1 bg-white/20 rounded cursor-pointer accent-blue-500"
+                  className="w-full h-1 bg-white/20 rounded cursor-pointer accent-amber-500"
                 />
                 <div className="flex justify-between text-[10px] text-sid-500 font-mono mt-1">
                   <span>50%</span>
@@ -507,57 +567,57 @@ export const Controls: React.FC = () => {
             )}
           </div>
 
-          {/* Bookmark Button */}
           <button
             onClick={() => addBookmarkAtCurrentTime()}
+            aria-label="Add bookmark"
             className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
             title="Add Bookmark at Current Time (B)"
           >
             <BookmarkIcon className="w-4 h-4 text-amber-400" />
           </button>
 
-          {/* Screenshot capture */}
           <button
             onClick={captureScreenshot}
-            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
+            aria-label="Capture screenshot"
+            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors hidden sm:inline-flex"
             title="Snapshot (Alt+S)"
           >
             <Camera className="w-4 h-4 text-emerald-400" />
           </button>
 
-          {/* Media Info Stats */}
           <button
             onClick={toggleInfoModal}
+            aria-label="Media diagnostics"
             className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
-            title="Media Statistics (I)"
+            title="Media Diagnostics (I)"
           >
-            <Info className="w-4 h-4 text-purple-400" />
+            <Info className="w-4 h-4 text-sid-300" />
           </button>
 
-          {/* Always on top / Mini player */}
           <button
             onClick={toggleAlwaysOnTop}
-            className={`p-1.5 rounded-lg hover:bg-white/10 transition-colors ${
-              isAlwaysOnTop ? 'text-blue-400 bg-white/10' : 'hover:text-white text-sid-400'
+            aria-label="Always on top"
+            className={`p-1.5 rounded-lg hover:bg-white/10 transition-colors hidden md:inline-flex ${
+              isAlwaysOnTop ? 'text-amber-400 bg-white/10' : 'hover:text-white text-sid-400'
             }`}
             title="Pin / Always on Top"
           >
             <Pin className="w-4 h-4" />
           </button>
 
-          {/* PiP */}
           <button
             onClick={togglePiP}
-            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors"
+            aria-label="Picture in picture"
+            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors hidden sm:inline-flex"
             title="Picture-in-Picture (P)"
           >
-            <PictureInPicture className="w-4 h-4 text-cyan-400" />
+            <PictureInPicture className="w-4 h-4 text-sid-300" />
           </button>
 
-          {/* Fullscreen */}
           <button
             onClick={toggleFullscreen}
-            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors ml-1"
+            aria-label="Fullscreen"
+            className="p-1.5 rounded-lg hover:bg-white/10 hover:text-white transition-colors ml-0.5"
             title="Fullscreen (F)"
           >
             {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}

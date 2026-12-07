@@ -11,8 +11,8 @@ export const ToastContainer: React.FC = () => {
     <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 pointer-events-none select-none">
       {toasts.map((toast) => {
         let Icon = Info
-        let iconColor = 'text-blue-400'
-        let borderColor = 'border-blue-500/30'
+        let iconColor = 'text-amber-400'
+        let borderColor = 'border-amber-500/30'
 
         if (toast.type === 'success') {
           Icon = CheckCircle2
@@ -21,7 +21,7 @@ export const ToastContainer: React.FC = () => {
         } else if (toast.type === 'warning') {
           Icon = AlertCircle
           iconColor = 'text-amber-400'
-          borderColor = 'border-amber-500/30'
+          borderColor = 'border-amber-500/35'
         } else if (toast.type === 'error') {
           Icon = XCircle
           iconColor = 'text-rose-400'
@@ -37,6 +37,7 @@ export const ToastContainer: React.FC = () => {
             <span className="flex-1 font-medium">{toast.message}</span>
             <button
               onClick={() => removeToast(toast.id)}
+              aria-label="Dismiss notification"
               className="p-1 rounded-lg text-sid-500 hover:text-white transition-colors"
             >
               <X className="w-3.5 h-3.5" />

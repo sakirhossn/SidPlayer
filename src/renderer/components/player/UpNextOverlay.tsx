@@ -12,14 +12,15 @@ interface UpNextOverlayProps {
 
 export const UpNextOverlay: React.FC<UpNextOverlayProps> = ({ nextVideo, countdown, onCancel }) => {
   return (
-    <div className="absolute bottom-20 right-6 z-40 bg-sid-900/95 border border-white/20 rounded-2xl shadow-2xl p-4 max-w-sm w-80 backdrop-blur-md animate-scale-in text-xs select-none">
+    <div className="absolute bottom-20 right-6 z-40 bg-sid-900/95 border border-white/15 rounded-2xl shadow-2xl p-4 max-w-sm w-80 backdrop-blur-md animate-scale-in text-xs select-none">
       <div className="flex items-center justify-between mb-2.5">
-        <div className="flex items-center gap-1.5 text-blue-400 font-semibold uppercase tracking-wider text-[10px]">
+        <div className="flex items-center gap-1.5 text-amber-400 font-semibold uppercase tracking-wider text-[10px]">
           <SkipForward className="w-3.5 h-3.5" />
           <span>Up Next in {countdown}s</span>
         </div>
         <button
           onClick={onCancel}
+          aria-label="Cancel autoplay"
           className="p-1 rounded-full text-sid-400 hover:text-white hover:bg-white/10 transition-colors"
           title="Cancel Autoplay"
         >
@@ -56,7 +57,7 @@ export const UpNextOverlay: React.FC<UpNextOverlayProps> = ({ nextVideo, countdo
         </button>
         <button
           onClick={playNext}
-          className="flex-1 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center justify-center gap-1 shadow-md shadow-blue-600/30 transition-all"
+          className="flex-1 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold flex items-center justify-center gap-1 shadow-md transition-colors"
         >
           <Play className="w-3 h-3 fill-current" />
           <span>Play Now</span>

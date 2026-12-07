@@ -12,41 +12,29 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderPlus,
-  FilePlus
+  FilePlus,
+  Zap
 } from 'lucide-react'
-import { useLibraryStore, setActiveTab, NavTab, openScanModal } from '../../stores/useLibraryStore'
-import { playVideo } from '../../stores/usePlayerStore'
-import { showToast } from '../../stores/useToastStore'
+import { useLibraryStore, setActiveTab, NavTab } from '../../stores/useLibraryStore'
 
 interface SidebarProps {
+  onOpenFile: () => void
+  onQuickOpen: () => void
+  onOpenFolder: () => void
   onOpenAbout: () => void
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  onOpenFile,
+  onQuickOpen,
+  onOpenFolder,
+  onOpenAbout
+}) => {
   const [collapsed, setCollapsed] = useState(false)
   const { activeTab, videos, playlists, history } = useLibraryStore()
 
-  const favoritesCount = videos.filter((v) => v.isFavorite).length
-  const continueWatchingCount = videos.filter((v) => v.resumePosition > 10 && !v.completed).length
-
-  const handleOpenFile = async () => {
-    if (!window.electronAPI) return
-    const paths = await window.electronAPI.dialogs.openFileDialog()
-    if (paths && paths.length > 0) {
-      const item = await window.electronAPI.media.processSingleFile(paths[0])
-      if (item) {
-        playVideo(item)
-      }
-    }
-  }
-
-  const handleOpenFolder = async () => {
-    if (!window.electronAPI) return
-    const folderPath = await window.electronAPI.dialogs.openFolderDialog()
-    if (folderPath) {
-      openScanModal(folderPath)
-    }
-  }
+  const favoritesCount = videos.filter((v) => v.isFavorite && !v.isLocked).length
+  const continueWatchingCount = videos.filter((v) => v.resumePosition > 10 && !v.completed && !v.isLocked).length
 
   const navItems: Array<{
     id: NavTab
@@ -65,38 +53,47 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
 
   return (
     <aside
-      className={`h-full bg-sid-950 border-r border-white/[0.06] flex flex-col justify-between transition-all duration-300 select-none z-30 ${
-        collapsed ? 'w-16' : 'w-60'
+      aria-label="Primary navigation"
+      className={`h-full bg-sid-950 border-r border-white/[0.06] flex flex-col justify-between transition-all duration-200 select-none z-30 ${
+        collapsed ? 'w-14' : 'w-56'
       }`}
     >
-      {/* Top Section */}
       <div className="flex flex-col p-2 gap-1 overflow-y-auto">
-        {/* Quick Action Buttons */}
         <div className="flex flex-col gap-1.5 mb-3 px-1 pt-1">
           <button
-            onClick={handleOpenFile}
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs shadow-md shadow-blue-500/20 transition-all ${
+            onClick={onOpenFile}
+            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
               collapsed ? 'justify-center px-0' : ''
             }`}
-            title="Open Video File"
+            title="Open Video and Add to Library"
           >
             <FilePlus className="w-4 h-4 shrink-0" />
             {!collapsed && <span className="truncate">Open Video</span>}
           </button>
 
           <button
-            onClick={handleOpenFolder}
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg bg-sid-850 hover:bg-sid-800 text-sid-200 border border-white/[0.08] hover:border-white/20 font-medium text-xs transition-all ${
+            onClick={onQuickOpen}
+            className={`flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-sid-900 hover:bg-sid-850 text-sid-200 border border-white/[0.07] hover:border-amber-500/30 font-medium text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
               collapsed ? 'justify-center px-0' : ''
             }`}
-            title="Open Folder"
+            title="Quick Open without indexing into library"
           >
-            <FolderPlus className="w-4 h-4 shrink-0 text-blue-400" />
-            {!collapsed && <span className="truncate">Open Folder</span>}
+            <Zap className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            {!collapsed && <span className="truncate">Quick Play</span>}
+          </button>
+
+          <button
+            onClick={onOpenFolder}
+            className={`flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-sid-900 hover:bg-sid-850 text-sid-200 border border-white/[0.07] hover:border-white/20 font-medium text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
+              collapsed ? 'justify-center px-0' : ''
+            }`}
+            title="Scan Folder into Library"
+          >
+            <FolderPlus className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            {!collapsed && <span className="truncate">Scan Folder</span>}
           </button>
         </div>
 
-        {/* Navigation List */}
         <nav className="flex flex-col gap-0.5">
           {navItems.map((item) => {
             const Icon = item.icon
@@ -105,30 +102,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all group ${
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
                   isActive
-                    ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30'
-                    : 'text-sid-400 hover:text-sid-200 hover:bg-white/[0.04]'
+                    ? 'bg-amber-500/12 text-amber-400 border border-amber-500/25'
+                    : 'text-sid-400 hover:text-sid-100 hover:bg-white/[0.04]'
                 } ${collapsed ? 'justify-center px-0' : ''}`}
                 title={collapsed ? item.label : undefined}
               >
                 <Icon
                   className={`w-4 h-4 shrink-0 transition-colors ${
-                    isActive ? 'text-blue-400' : 'text-sid-400 group-hover:text-sid-200'
+                    isActive ? 'text-amber-400' : 'text-sid-400 group-hover:text-sid-200'
                   }`}
                 />
                 {!collapsed && (
                   <div className="flex-1 flex items-center justify-between truncate">
                     <span className="truncate">{item.label}</span>
                     {typeof item.badge === 'number' && item.badge > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-sid-800 text-sid-400 border border-white/[0.04]">
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-sid-800 text-sid-400 border border-white/[0.05]">
                         {item.badge}
                       </span>
                     )}
                   </div>
                 )}
                 {isActive && (
-                  <div className="absolute left-0 top-1.5 bottom-1.5 w-1 bg-blue-500 rounded-r" />
+                  <div className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-amber-500 rounded-r" />
                 )}
               </button>
             )
@@ -136,14 +134,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
         </nav>
       </div>
 
-      {/* Bottom Section */}
       <div className="p-2 border-t border-white/[0.06] flex flex-col gap-1">
         <button
           onClick={() => setActiveTab('settings')}
-          className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all ${
+          aria-current={activeTab === 'settings' ? 'page' : undefined}
+          className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
             activeTab === 'settings'
-              ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30'
-              : 'text-sid-400 hover:text-sid-200 hover:bg-white/[0.04]'
+              ? 'bg-amber-500/12 text-amber-400 border border-amber-500/25'
+              : 'text-sid-400 hover:text-sid-100 hover:bg-white/[0.04]'
           } ${collapsed ? 'justify-center px-0' : ''}`}
           title="Settings"
         >
@@ -153,7 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
 
         <button
           onClick={onOpenAbout}
-          className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-sid-400 hover:text-sid-200 hover:bg-white/[0.04] transition-all ${
+          className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-sid-400 hover:text-sid-100 hover:bg-white/[0.04] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
             collapsed ? 'justify-center px-0' : ''
           }`}
           title="About SidPlayer"
@@ -162,10 +160,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenAbout }) => {
           {!collapsed && <span className="truncate">About</span>}
         </button>
 
-        {/* Collapse toggle */}
         <button
           onClick={() => setCollapsed(!collapsed)}
-          className="mt-1 flex items-center justify-center p-2 rounded-lg text-sid-500 hover:text-sid-300 hover:bg-white/[0.04] transition-colors"
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="mt-1 flex items-center justify-center p-2 rounded-lg text-sid-500 hover:text-sid-200 hover:bg-white/[0.04] transition-colors"
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
           {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}

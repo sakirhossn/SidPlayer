@@ -26,6 +26,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   keyBindings: { ...DEFAULT_KEY_BINDINGS },
   normalizeAudio: false,
   persistVideoFilters: false,
+  preferredAudioLanguage: 'en',
+  preferredSubtitleLanguage: 'en',
+  autoLockMinutes: 15,
   folderLocks: {},
   autoUpdateCheck: true
 }
@@ -35,6 +38,10 @@ let settingsListeners: Array<(settings: AppSettings) => void> = []
 
 function notify() {
   settingsListeners.forEach((l) => l({ ...currentSettings }))
+}
+
+export function getSettingsSnapshot(): AppSettings {
+  return currentSettings
 }
 
 export async function initSettings(): Promise<void> {
@@ -73,7 +80,11 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<voi
 
   if (window.electronAPI) {
     try {
-      await window.electronAPI.db.updateSettings(updates)
+      const persisted = await window.electronAPI.db.updateSettings(updates)
+      if (persisted) {
+        currentSettings = { ...DEFAULT_SETTINGS, ...persisted }
+        notify()
+      }
     } catch (err) {
       console.error('Failed to persist settings:', err)
     }
@@ -83,6 +94,7 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<voi
 export function useSettings(): {
   settings: AppSettings
   updateSettings: (updates: Partial<AppSettings>) => Promise<void>
+  refreshSettings: () => Promise<void>
 } {
   const [settings, setSettings] = useState<AppSettings>(currentSettings)
 
@@ -93,5 +105,5 @@ export function useSettings(): {
     }
   }, [])
 
-  return { settings, updateSettings }
+  return { settings, updateSettings, refreshSettings: initSettings }
 }

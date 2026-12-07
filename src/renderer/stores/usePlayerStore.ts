@@ -1,11 +1,23 @@
 import { useState, useEffect } from 'react'
-import { VideoItem, SubtitleTrack, SubtitleCue, AudioTrack, AspectRatioMode, VideoFilters, ABRepeat } from '../../shared/types'
+import {
+  VideoItem,
+  SubtitleTrack,
+  SubtitleCue,
+  AudioTrack,
+  AspectRatioMode,
+  VideoFilters,
+  ABRepeat,
+  VideoPreferences
+} from '../../shared/types'
 import { showToast } from './useToastStore'
 import { loadLibrary } from './useLibraryStore'
+import { getSettingsSnapshot } from './useSettingsStore'
 
 export interface PlayerState {
   currentVideo: VideoItem | null
   activePlayPath: string | null
+  streamRevision: number
+  playbackMode: 'direct' | 'remux' | 'transcode'
   isPlaying: boolean
   currentTime: number
   duration: number
@@ -22,6 +34,7 @@ export interface PlayerState {
   panY: number
   filters: VideoFilters
   normalizeAudio: boolean
+  audioDelay: number // in seconds (0 to 5.0)
   abRepeat: ABRepeat
   subtitles: SubtitleTrack[]
   activeSubtitleId: string | null
@@ -46,6 +59,8 @@ export interface PlayerState {
 const initialPlayerState: PlayerState = {
   currentVideo: null,
   activePlayPath: null,
+  streamRevision: 0,
+  playbackMode: 'direct',
   isPlaying: false,
   currentTime: 0,
   duration: 0,
@@ -68,6 +83,7 @@ const initialPlayerState: PlayerState = {
     deinterlace: false
   },
   normalizeAudio: false,
+  audioDelay: 0,
   abRepeat: {
     start: null,
     end: null,
@@ -97,6 +113,7 @@ let playerState: PlayerState = { ...initialPlayerState }
 let playerListeners: Array<(state: PlayerState) => void> = []
 let volumeHUDTimeout: NodeJS.Timeout | null = null
 let upNextInterval: NodeJS.Timeout | null = null
+let activeAudioSwitchSeq = 0
 
 function notify() {
   playerListeners.forEach((l) => l({ ...playerState }))
@@ -104,11 +121,16 @@ function notify() {
 
 let audioCtx: AudioContext | null = null
 let sourceNode: MediaElementAudioSourceNode | null = null
+let sourceElementRef: HTMLVideoElement | null = null
 let compressorNode: DynamicsCompressorNode | null = null
+let delayNode: DelayNode | null = null
 
-export function applyAudioNormalization(el: HTMLVideoElement | null, enable: boolean) {
+export function applyAudioGraph(el: HTMLVideoElement | null, normalize: boolean, delaySeconds: number) {
   if (!el) return
   try {
+    const needsGraph = normalize || delaySeconds > 0
+    if (!needsGraph && !sourceNode) return
+
     const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext
     if (!AudioCtxClass) return
 
@@ -118,9 +140,15 @@ export function applyAudioNormalization(el: HTMLVideoElement | null, enable: boo
     if (audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {})
     }
-    if (!sourceNode) {
+    if (!sourceNode || sourceElementRef !== el) {
       sourceNode = audioCtx.createMediaElementSource(el)
+      sourceElementRef = el
     }
+    if (!delayNode) {
+      delayNode = audioCtx.createDelay(5.0)
+    }
+    delayNode.delayTime.setValueAtTime(Math.max(0, Math.min(5.0, delaySeconds)), audioCtx.currentTime)
+
     if (!compressorNode) {
       compressorNode = audioCtx.createDynamicsCompressor()
       compressorNode.threshold.setValueAtTime(-24, audioCtx.currentTime)
@@ -131,17 +159,66 @@ export function applyAudioNormalization(el: HTMLVideoElement | null, enable: boo
     }
 
     sourceNode.disconnect()
+    delayNode.disconnect()
     compressorNode.disconnect()
 
-    if (enable) {
+    if (normalize && delaySeconds > 0) {
+      sourceNode.connect(delayNode)
+      delayNode.connect(compressorNode)
+      compressorNode.connect(audioCtx.destination)
+    } else if (normalize) {
       sourceNode.connect(compressorNode)
       compressorNode.connect(audioCtx.destination)
+    } else if (delaySeconds > 0) {
+      sourceNode.connect(delayNode)
+      delayNode.connect(audioCtx.destination)
     } else {
       sourceNode.connect(audioCtx.destination)
     }
   } catch (err) {
-    console.warn('Audio normalization setup error:', err)
+    console.warn('Audio processing graph error:', err)
   }
+}
+
+export function applyAudioNormalization(el: HTMLVideoElement | null, enable: boolean) {
+  applyAudioGraph(el, enable, playerState.audioDelay)
+}
+
+function syncMediaSession(video: VideoItem | null) {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  try {
+    if (!video) {
+      navigator.mediaSession.metadata = null
+      navigator.mediaSession.playbackState = 'none'
+      return
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: video.title,
+        artist: 'SidPlayer',
+        album: video.folder || 'Local Media'
+      })
+    }
+    navigator.mediaSession.setActionHandler('play', () => {
+      const el = playerState.videoElement
+      if (el?.paused) togglePlay()
+    })
+    navigator.mediaSession.setActionHandler('pause', () => {
+      const el = playerState.videoElement
+      if (el && !el.paused) togglePlay()
+    })
+    navigator.mediaSession.setActionHandler('previoustrack', () => playPrev())
+    navigator.mediaSession.setActionHandler('nexttrack', () => playNext())
+    navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+      seekRelative(-(details.seekOffset || 10))
+    })
+    navigator.mediaSession.setActionHandler('seekforward', (details) => {
+      seekRelative(details.seekOffset || 10)
+    })
+    navigator.mediaSession.setActionHandler('seekto', (details) => {
+      if (typeof details.seekTime === 'number') seek(details.seekTime)
+    })
+  } catch {}
 }
 
 export function registerVideoElement(el: HTMLVideoElement | null): void {
@@ -150,15 +227,31 @@ export function registerVideoElement(el: HTMLVideoElement | null): void {
     el.volume = playerState.volume / 100
     el.muted = playerState.isMuted
     el.playbackRate = playerState.playbackRate
-    if (playerState.normalizeAudio) {
-      applyAudioNormalization(el, true)
+    if (playerState.normalizeAudio || playerState.audioDelay > 0) {
+      applyAudioGraph(el, playerState.normalizeAudio, playerState.audioDelay)
     }
   }
 }
 
-export function setActivePlayPath(path: string | null): void {
+export function setActivePlayPath(
+  path: string | null,
+  mode: 'direct' | 'remux' | 'transcode' = 'direct'
+): void {
   playerState.activePlayPath = path
+  playerState.playbackMode = mode
+  playerState.streamRevision += 1
   notify()
+}
+
+function persistVideoPrefs(videoId: string, prefs: VideoPreferences): void {
+  if (!window.electronAPI?.db?.updateVideoPreferences) return
+  if (playerState.currentVideo && playerState.currentVideo.id === videoId) {
+    playerState.currentVideo.preferences = {
+      ...(playerState.currentVideo.preferences || {}),
+      ...prefs
+    }
+  }
+  window.electronAPI.db.updateVideoPreferences(videoId, prefs).catch(() => {})
 }
 
 export async function playVideo(
@@ -166,32 +259,45 @@ export async function playVideo(
   queue: VideoItem[] = [],
   queueIndex = 0
 ): Promise<void> {
+  if (video.isLocked) {
+    showToast('Unlock this folder with its PIN before playing.', 'warning')
+    return
+  }
+
   if (upNextInterval) {
     clearInterval(upNextInterval)
     upNextInterval = null
   }
 
-  // Detect subtitles if not already loaded
   let subs = video.subtitles || []
   if (window.electronAPI && subs.length === 0) {
     try {
-      const found = await window.electronAPI.subtitles.getSiblingSubtitles(video.path)
+      const found = await window.electronAPI.subtitles.getSiblingSubtitles(video.id)
       subs = found || []
     } catch (e) {
       console.warn('Could not auto-detect subtitles:', e)
     }
   }
 
+  const appSettings = getSettingsSnapshot()
+  const prefs = video.preferences || {}
+
   playerState.currentVideo = video
   playerState.activePlayPath = video.path
+  playerState.streamRevision += 1
+  playerState.playbackMode = 'direct'
   playerState.filmstripUrls = []
   playerState.subtitles = subs
   playerState.activeSubtitleId = null
   playerState.subtitleCues = []
   playerState.activeCueText = ''
-  playerState.subtitleDelay = 0
+  playerState.subtitleDelay = appSettings.subtitles?.defaultDelay ?? 0
   playerState.audioTracks = video.audioTracks || []
   playerState.activeAudioTrackId = video.audioTracks?.[0]?.id ?? 0
+  playerState.playbackRate = prefs.playbackRate ?? appSettings.defaultPlaybackRate ?? 1.0
+  playerState.aspectRatio = prefs.aspectRatio ?? 'original'
+  playerState.audioDelay = prefs.audioDelay ?? 0
+  playerState.normalizeAudio = appSettings.normalizeAudio ?? false
   playerState.queue = queue.length > 0 ? queue : [video]
   playerState.queueIndex = queueIndex
   playerState.currentTime = 0
@@ -202,18 +308,18 @@ export async function playVideo(
   playerState.panX = 0
   playerState.panY = 0
 
-  // Check resume position
-  if (video.resumePosition && video.resumePosition > 10 && !video.completed) {
+  if (appSettings.resumePlayback && video.resumePosition && video.resumePosition > 10 && !video.completed) {
     playerState.resumePrompt = { show: true, position: video.resumePosition }
   } else {
     playerState.resumePrompt = null
   }
 
+  syncMediaSession(video)
   notify()
 
-  // Generate filmstrip previews in background
   if (window.electronAPI && video.duration && video.duration > 2) {
-    window.electronAPI.media.generateFilmstrip(video.path, video.duration)
+    window.electronAPI.media
+      .generateFilmstrip(video.id)
       .then((urls) => {
         if (playerState.currentVideo?.id === video.id && urls.length > 0) {
           playerState.filmstripUrls = urls
@@ -223,13 +329,19 @@ export async function playVideo(
       .catch(() => {})
   }
 
-  // Auto-select English or first subtitle track if available
-  const defaultSub = subs.find((s) => s.language === 'en' || s.language === 'eng') || subs[0]
-  if (defaultSub) {
-    selectSubtitleTrack(defaultSub.id)
+  // Auto-select subtitle matching per-video or global preferred language
+  const prefSubLang = (prefs.preferredSubtitleLanguage || appSettings.preferredSubtitleLanguage || 'en').toLowerCase()
+  const matchSub =
+    subs.find((s) => s.language?.toLowerCase().startsWith(prefSubLang)) ||
+    subs.find((s) => s.language === 'en' || s.language === 'eng') ||
+    subs[0]
+  if (matchSub) {
+    selectSubtitleTrack(matchSub.id)
   }
 
   if (playerState.videoElement) {
+    playerState.videoElement.playbackRate = playerState.playbackRate
+    applyAudioGraph(playerState.videoElement, playerState.normalizeAudio, playerState.audioDelay)
     playerState.videoElement.play().catch(() => {})
   }
 }
@@ -253,6 +365,11 @@ export function dismissResumePrompt(): void {
 export function setPlaying(isPlaying: boolean): void {
   if (playerState.isPlaying !== isPlaying) {
     playerState.isPlaying = isPlaying
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
+      } catch {}
+    }
     notify()
   }
 }
@@ -291,13 +408,12 @@ export function seek(seconds: number): void {
   notify()
 }
 
-export function seekRelative(deltaSeconds: number, isMacro = false): void {
+export function seekRelative(deltaSeconds: number, _isMacro = false): void {
   const el = playerState.videoElement
   if (!el) return
   const newTime = el.currentTime + deltaSeconds
   seek(newTime)
 
-  // Show visual ripple feedback
   const side = deltaSeconds < 0 ? 'left' : 'right'
   const label = `${Math.abs(deltaSeconds)}s`
   playerState.doubleClickFeedback = { side, label, key: Date.now() }
@@ -313,7 +429,9 @@ export function stepFrame(forward: boolean): void {
     playerState.isPlaying = false
   }
 
-  const fps = playerState.currentVideo?.fps || 24
+  const fps = playerState.currentVideo?.fps && playerState.currentVideo.fps > 0
+    ? playerState.currentVideo.fps
+    : 24
   const frameDuration = 1 / fps
   const target = forward ? el.currentTime + frameDuration : el.currentTime - frameDuration
   seek(target)
@@ -361,6 +479,9 @@ export function setPlaybackRate(rate: number): void {
   if (el) {
     el.playbackRate = clamped
   }
+  if (playerState.currentVideo) {
+    persistVideoPrefs(playerState.currentVideo.id, { playbackRate: clamped })
+  }
   notify()
   showToast(`Speed: ${clamped}x`, 'info', 1500)
 }
@@ -378,7 +499,6 @@ export function stepPlaybackRate(increase: boolean): void {
   setPlaybackRate(next)
 }
 
-// Shuttle J / K / L controls
 export function shuttleRewind(): void {
   const el = playerState.videoElement
   if (!el) return
@@ -416,12 +536,14 @@ export function togglePiP(): void {
     document.exitPictureInPicture().catch(() => {})
     playerState.isPiP = false
   } else if (el.requestPictureInPicture) {
-    el.requestPictureInPicture().then(() => {
-      playerState.isPiP = true
-      notify()
-    }).catch(() => {
-      showToast('Picture-in-Picture not supported for this media', 'warning')
-    })
+    el.requestPictureInPicture()
+      .then(() => {
+        playerState.isPiP = true
+        notify()
+      })
+      .catch(() => {
+        showToast('Picture-in-Picture not supported for this media', 'warning')
+      })
   } else {
     showToast('Picture-in-Picture is not supported in this environment', 'warning')
   }
@@ -430,6 +552,9 @@ export function togglePiP(): void {
 
 export function setAspectRatio(mode: AspectRatioMode): void {
   playerState.aspectRatio = mode
+  if (playerState.currentVideo) {
+    persistVideoPrefs(playerState.currentVideo.id, { aspectRatio: mode })
+  }
   notify()
   showToast(`Aspect ratio: ${mode.toUpperCase()}`, 'info', 1500)
 }
@@ -466,11 +591,9 @@ export function toggleABRepeatPoint(): void {
   const ab = playerState.abRepeat
 
   if (ab.start === null) {
-    // Set point A
     playerState.abRepeat = { start: cur, end: null, enabled: true }
     showToast(`A-B Loop: Point A set (${formatSecs(cur)})`, 'info')
   } else if (ab.end === null) {
-    // Set point B
     if (cur > ab.start) {
       playerState.abRepeat = { start: ab.start, end: cur, enabled: true }
       showToast(`A-B Loop active (${formatSecs(ab.start)} → ${formatSecs(cur)})`, 'success')
@@ -479,7 +602,6 @@ export function toggleABRepeatPoint(): void {
       showToast(`Point A updated to ${formatSecs(cur)}`, 'info')
     }
   } else {
-    // Clear loop
     playerState.abRepeat = { start: null, end: null, enabled: false }
     showToast('A-B Loop cleared', 'info')
   }
@@ -492,7 +614,28 @@ function formatSecs(s: number) {
   return `${m}:${sec.toString().padStart(2, '0')}`
 }
 
-// Subtitles
+export function addCustomSubtitleTrack(filePath: string): void {
+  const existing = playerState.subtitles.find((s) => s.path === filePath)
+  if (existing) {
+    selectSubtitleTrack(existing.id)
+    return
+  }
+  const fileName = filePath.split(/[\\/]/).pop() || 'External Subtitle'
+  const ext = fileName.split('.').pop()?.toLowerCase()
+  const format = (['srt', 'vtt', 'ass', 'ssa'].includes(ext || '') ? ext : 'srt') as SubtitleTrack['format']
+  const newTrack: SubtitleTrack = {
+    id: `ext_${Date.now()}`,
+    label: fileName,
+    language: 'und',
+    path: filePath,
+    format,
+    isExternal: true
+  }
+  playerState.subtitles = [...playerState.subtitles, newTrack]
+  notify()
+  selectSubtitleTrack(newTrack.id)
+}
+
 export async function selectSubtitleTrack(subId: string | null): Promise<void> {
   playerState.activeSubtitleId = subId
   playerState.activeCueText = ''
@@ -515,7 +658,7 @@ export async function selectSubtitleTrack(subId: string | null): Promise<void> {
     if (!filePath && track.streamIndex !== undefined && playerState.currentVideo) {
       showToast(`Extracting subtitles: ${track.label}...`, 'info')
       filePath = await window.electronAPI.subtitles.extractEmbeddedSubtitle(
-        playerState.currentVideo.path,
+        playerState.currentVideo.id,
         track.streamIndex,
         track.format
       )
@@ -525,6 +668,9 @@ export async function selectSubtitleTrack(subId: string | null): Promise<void> {
     if (filePath) {
       const cues = await window.electronAPI.subtitles.parseSubtitle(filePath)
       playerState.subtitleCues = cues || []
+      if (playerState.currentVideo && track.language && track.language !== 'und') {
+        persistVideoPrefs(playerState.currentVideo.id, { preferredSubtitleLanguage: track.language })
+      }
       showToast(`Subtitles: ${track.label}`, 'info')
     }
   } catch (e: any) {
@@ -535,58 +681,100 @@ export async function selectSubtitleTrack(subId: string | null): Promise<void> {
   notify()
 }
 
-// Audio Tracks
 export async function setAudioTrack(trackId: number): Promise<void> {
   if (!playerState.currentVideo || !window.electronAPI) return
+  const targetVideoId = playerState.currentVideo.id
   const track = playerState.audioTracks.find((t) => t.id === trackId)
   if (!track) return
 
+  const prevTrackId = playerState.activeAudioTrackId
+  const switchSeq = ++activeAudioSwitchSeq
   playerState.activeAudioTrackId = trackId
   notify()
   showToast(`Switching audio to: ${track.title || track.language.toUpperCase() || `Track ${track.id}`}`, 'info')
 
+  const el = playerState.videoElement
+  const savedTime = el?.currentTime || playerState.currentTime
+  const wasPlaying = el ? !el.paused : playerState.isPlaying
+  const savedVolume = playerState.volume
+  const savedMuted = playerState.isMuted
+  const savedRate = playerState.playbackRate
+
   try {
-    const audioIdx = track.audioIndex !== undefined ? track.audioIndex : trackId
-    const newPlayPath = await window.electronAPI.media.switchAudioTrack(playerState.currentVideo, audioIdx)
-    const el = playerState.videoElement
-    const savedTime = el?.currentTime || playerState.currentTime
-    const wasPlaying = playerState.isPlaying
+    const audioIdx = track.audioIndex !== undefined ? track.audioIndex : 0
+    const newPlayPath = await window.electronAPI.media.switchAudioTrack(targetVideoId, audioIdx)
+
+    // Discard if user switched video or initiated a newer audio track switch
+    if (switchSeq !== activeAudioSwitchSeq || playerState.currentVideo?.id !== targetVideoId) {
+      return
+    }
 
     playerState.activePlayPath = newPlayPath
+    playerState.playbackMode = 'remux'
+    playerState.streamRevision += 1
     notify()
 
-    if (el) {
+    requestAnimationFrame(() => {
+      const newEl = playerState.videoElement
+      if (!newEl) return
       const handleLoaded = () => {
-        el.currentTime = savedTime
+        newEl.currentTime = savedTime
+        newEl.volume = savedVolume / 100
+        newEl.muted = savedMuted
+        newEl.playbackRate = savedRate
         if (wasPlaying) {
-          el.play().catch(() => {})
+          newEl.play().catch(() => {})
+        } else {
+          newEl.pause()
         }
-        el.removeEventListener('loadedmetadata', handleLoaded)
+        newEl.removeEventListener('loadedmetadata', handleLoaded)
       }
-      el.addEventListener('loadedmetadata', handleLoaded)
+      newEl.addEventListener('loadedmetadata', handleLoaded)
+    })
+
+    if (track.language && track.language !== 'und') {
+      persistVideoPrefs(targetVideoId, { preferredAudioLanguage: track.language })
     }
     showToast(`Audio: ${track.title || track.language.toUpperCase()}`, 'success')
   } catch (err: any) {
-    showToast(`Failed to switch audio track: ${err.message}`, 'error')
+    if (switchSeq === activeAudioSwitchSeq) {
+      playerState.activeAudioTrackId = prevTrackId
+      notify()
+      showToast(`Failed to switch audio track: ${err.message}`, 'error')
+    }
   }
 }
 
-// Audio Normalization (Loudness Equalizer)
+export function setAudioDelay(delaySeconds: number): void {
+  const clamped = Math.max(0, Math.min(5.0, Math.round(delaySeconds * 20) / 20))
+  playerState.audioDelay = clamped
+  if (playerState.videoElement) {
+    applyAudioGraph(playerState.videoElement, playerState.normalizeAudio, clamped)
+  }
+  if (playerState.currentVideo) {
+    persistVideoPrefs(playerState.currentVideo.id, { audioDelay: clamped })
+  }
+  notify()
+}
+
 export function toggleAudioNormalization(): void {
   playerState.normalizeAudio = !playerState.normalizeAudio
   if (playerState.videoElement) {
-    applyAudioNormalization(playerState.videoElement, playerState.normalizeAudio)
+    applyAudioGraph(playerState.videoElement, playerState.normalizeAudio, playerState.audioDelay)
   }
   notify()
   showToast(`Audio Normalizer: ${playerState.normalizeAudio ? 'ON' : 'OFF'}`, 'info')
 }
 
-// Bookmarks
 export async function addBookmarkAtCurrentTime(label?: string): Promise<void> {
   if (!playerState.currentVideo || !window.electronAPI) return
   try {
     const curTime = playerState.videoElement?.currentTime || playerState.currentTime
     const bookmark = await window.electronAPI.db.addBookmark(playerState.currentVideo.id, curTime, label)
+    if (!bookmark) {
+      showToast('Unable to add bookmark for this item', 'warning')
+      return
+    }
     if (!playerState.currentVideo.bookmarks) {
       playerState.currentVideo.bookmarks = []
     }
@@ -612,7 +800,6 @@ export async function removeBookmark(bookmarkId: string): Promise<void> {
   }
 }
 
-// A-B Repeat GIF export
 export async function exportABGif(): Promise<void> {
   const ab = playerState.abRepeat
   if (!playerState.currentVideo || !window.electronAPI || ab.start === null || ab.end === null) {
@@ -622,9 +809,13 @@ export async function exportABGif(): Promise<void> {
 
   showToast('Creating GIF from A-B loop...', 'info', 4000)
   try {
-    const res = await window.electronAPI.media.captureGifSegment(playerState.currentVideo.path, ab.start, ab.end)
+    const res = await window.electronAPI.media.captureGifSegment(
+      playerState.currentVideo.id,
+      ab.start,
+      ab.end
+    )
     if (res.success && res.filePath) {
-      showToast(`GIF saved to Pictures/SidPlayer!`, 'success', 5000)
+      showToast('GIF saved to Pictures/SidPlayer!', 'success', 5000)
     } else {
       showToast(`GIF generation failed: ${res.error}`, 'error')
     }
@@ -633,7 +824,6 @@ export async function exportABGif(): Promise<void> {
   }
 }
 
-// Always on top / Mini player
 export async function toggleAlwaysOnTop(): Promise<void> {
   if (!window.electronAPI) return
   const nextVal = !playerState.isAlwaysOnTop
@@ -642,7 +832,6 @@ export async function toggleAlwaysOnTop(): Promise<void> {
   notify()
   showToast(res ? 'Always on Top: ON' : 'Always on Top: OFF', 'info')
 }
-
 
 export function cycleSubtitles(): void {
   const tracks = playerState.subtitles
@@ -670,7 +859,6 @@ export function adjustSubtitleDelay(deltaSec: number): void {
   showToast(`Subtitle sync: ${sign}${playerState.subtitleDelay}s`, 'info', 1500)
 }
 
-// Screenshot capture
 export async function captureScreenshot(): Promise<void> {
   const el = playerState.videoElement
   if (!el || !playerState.currentVideo || !window.electronAPI) return
@@ -687,7 +875,7 @@ export async function captureScreenshot(): Promise<void> {
 
     const res = await window.electronAPI.media.saveScreenshot(dataUrl, playerState.currentVideo.title)
     if (res.success) {
-      showToast(`Screenshot copied to clipboard and saved to Pictures/SidPlayer`, 'success', 3500)
+      showToast('Screenshot copied to clipboard and saved to Pictures/SidPlayer', 'success', 3500)
     } else {
       showToast(`Screenshot error: ${res.error}`, 'error')
     }
@@ -696,7 +884,6 @@ export async function captureScreenshot(): Promise<void> {
   }
 }
 
-// Queue / Playlist navigation
 export function playNext(): void {
   const q = playerState.queue
   if (q.length <= 1) return
@@ -754,13 +941,16 @@ export function toggleInfoModal(): void {
 }
 
 export function closePlayer(): void {
+  activeAudioSwitchSeq += 1
   if (playerState.videoElement) {
     playerState.videoElement.pause()
   }
   playerState.currentVideo = null
+  playerState.activePlayPath = null
   playerState.isPlaying = false
   playerState.resumePrompt = null
   playerState.upNextCountdown = null
+  syncMediaSession(null)
   notify()
   loadLibrary()
 }
@@ -769,7 +959,6 @@ export function getPlayerState(): PlayerState {
   return playerState
 }
 
-// Hook for components
 export function usePlayerStore(): PlayerState {
   const [state, setState] = useState<PlayerState>(playerState)
 
@@ -784,4 +973,3 @@ export function usePlayerStore(): PlayerState {
 }
 
 usePlayerStore.getState = getPlayerState
-

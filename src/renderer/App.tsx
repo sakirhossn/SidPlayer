@@ -17,9 +17,14 @@ import { ScanProgressModal } from './components/common/ScanProgressModal'
 import { AboutModal } from './components/common/AboutModal'
 import { RelinkModal } from './components/common/RelinkModal'
 
-import { useLibraryStore, loadLibrary, openScanModal } from './stores/useLibraryStore'
+import {
+  useLibraryStore,
+  loadLibrary,
+  openScanModal,
+  updateScanProgress
+} from './stores/useLibraryStore'
 import { usePlayerStore, playVideo } from './stores/usePlayerStore'
-import { initSettings } from './stores/useSettingsStore'
+import { initSettings, getSettingsSnapshot } from './stores/useSettingsStore'
 import { VideoItem } from '../shared/types'
 import { showToast } from './stores/useToastStore'
 
@@ -32,16 +37,20 @@ export const App: React.FC = () => {
   const [relinkVideoCandidate, setRelinkVideoCandidate] = useState<VideoItem | null>(null)
   const [isDragging, setIsDragging] = useState(false)
 
-  // Initialization
   useEffect(() => {
-    initSettings()
+    initSettings().then(() => {
+      if (getSettingsSnapshot().autoUpdateCheck !== false) {
+        setTimeout(() => {
+          window.electronAPI?.updater?.checkForUpdates().catch(() => {})
+        }, 4000)
+      }
+    })
     loadLibrary()
 
-    // Listen for external file opens (double-click in Windows Explorer)
     if (window.electronAPI) {
-      const unbind = window.electronAPI.window.onOpenExternalFile(async (filePath) => {
+      const unbindFile = window.electronAPI.window.onOpenExternalFile(async (filePath) => {
         try {
-          const item = await window.electronAPI.media.processSingleFile(filePath)
+          const item = await window.electronAPI.media.processSingleFile(filePath, false)
           if (item) {
             playVideo(item)
           }
@@ -50,33 +59,52 @@ export const App: React.FC = () => {
         }
       })
 
+      const unbindFolder = window.electronAPI.window.onOpenExternalFolder?.((folderPath) => {
+        openScanModal(folderPath)
+      })
+
+      const unbindNativeDrop = window.electronAPI.window.onNativeDrop?.(async (data) => {
+        if (data.files.length > 0) {
+          const item = await window.electronAPI.media.processSingleFile(data.files[0], true)
+          if (item) {
+            playVideo(item)
+            loadLibrary()
+            return
+          }
+        }
+        if (data.folders.length > 0) {
+          openScanModal(data.folders[0])
+        }
+      })
+
+      const unbindScanProgress = window.electronAPI.scanner?.onScanProgress((progress) => {
+        updateScanProgress(progress)
+      })
+
       const unbindWatcher = window.electronAPI.watcher?.onFolderChange((data) => {
-        showToast(`Library auto-updated: ${data.filename}`, 'info', 2500)
+        showToast(`Watched folder updated: ${data.filename}`, 'info', 2500)
         loadLibrary()
       })
 
       const unbindUpdater = window.electronAPI.updater?.onStatusChange((status) => {
         if (status.status === 'available' && status.updateInfo) {
-          showToast(`Update v${status.updateInfo.version} available on GitHub! Open Settings to review.`, 'info', 6000)
+          showToast(`Update v${status.updateInfo.version} available on GitHub. Open Settings to review.`, 'info', 6000)
         } else if (status.status === 'downloaded') {
-          showToast(`Update downloaded! Ready to install from Settings.`, 'success', 6000)
+          showToast('Update downloaded. Ready to install from Settings.', 'success', 6000)
         }
       })
 
-      // Background startup check for releases
-      setTimeout(() => {
-        window.electronAPI?.updater?.checkForUpdates().catch(() => {})
-      }, 4000)
-
       return () => {
-        unbind?.()
+        unbindFile?.()
+        unbindFolder?.()
+        unbindNativeDrop?.()
+        unbindScanProgress?.()
         unbindWatcher?.()
         unbindUpdater?.()
       }
     }
   }, [])
 
-  // Global Ctrl + K listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -89,7 +117,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  // Native Drag and Drop handling
+  // Visual drag-and-drop overlay (actual file path authorization is handled securely in preload)
   useEffect(() => {
     let dragCounter = 0
 
@@ -114,35 +142,10 @@ export const App: React.FC = () => {
       e.preventDefault()
     }
 
-    const handleDrop = async (e: DragEvent) => {
+    const handleDrop = (e: DragEvent) => {
       e.preventDefault()
       dragCounter = 0
       setIsDragging(false)
-
-      const files = e.dataTransfer?.files
-      if (!files || files.length === 0 || !window.electronAPI) return
-
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        const filePath = (file as any).path
-
-        if (!filePath) continue
-
-        // Check if directory or file
-        const ext = file.name.split('.').pop()?.toLowerCase() || ''
-        const videoExtensions = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'm4v', 'mpg', 'mpeg', 'wmv', 'flv', 'ts']
-
-        if (videoExtensions.includes(ext)) {
-          const item = await window.electronAPI.media.processSingleFile(filePath)
-          if (item) {
-            playVideo(item)
-            break
-          }
-        } else {
-          // Might be a directory
-          openScanModal(filePath)
-        }
-      }
     }
 
     window.addEventListener('dragenter', handleDragEnter)
@@ -158,13 +161,16 @@ export const App: React.FC = () => {
     }
   }, [])
 
-  const handleOpenFile = async () => {
+  const handleOpenFile = async (persistToLibrary = true) => {
     if (!window.electronAPI) return
     const paths = await window.electronAPI.dialogs.openFileDialog()
     if (paths && paths.length > 0) {
-      const item = await window.electronAPI.media.processSingleFile(paths[0])
+      const item = await window.electronAPI.media.processSingleFile(paths[0], persistToLibrary)
       if (item) {
         playVideo(item)
+        if (persistToLibrary) loadLibrary()
+      } else {
+        showToast('Could not open selected video file.', 'error')
       }
     }
   }
@@ -179,27 +185,32 @@ export const App: React.FC = () => {
 
   return (
     <div className="w-screen h-screen flex flex-col bg-sid-950 text-sid-100 overflow-hidden select-none">
-      {/* Custom Windows Frameless Titlebar */}
       <TitleBar onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
 
-      {/* Main Body: Either Full Video Player OR Library App View */}
       {currentVideo ? (
         <div className="flex-1 w-full h-full overflow-hidden">
           <VideoPlayer />
         </div>
       ) : (
         <div className="flex-1 flex overflow-hidden">
-          {/* Collapsible Sidebar */}
-          <Sidebar onOpenAbout={() => setAboutModalOpen(true)} />
+          <Sidebar
+            onOpenFile={() => handleOpenFile(true)}
+            onQuickOpen={() => handleOpenFile(false)}
+            onOpenFolder={handleOpenFolder}
+            onOpenAbout={() => setAboutModalOpen(true)}
+          />
 
-          {/* Primary View Router */}
           <main className="flex-1 flex flex-col overflow-hidden bg-sid-950">
             {activeTab === 'home' && (
-              <HomeView onOpenFile={handleOpenFile} onOpenFolder={handleOpenFolder} />
+              <HomeView
+                onOpenFile={() => handleOpenFile(true)}
+                onQuickOpen={() => handleOpenFile(false)}
+                onOpenFolder={handleOpenFolder}
+              />
             )}
             {activeTab === 'videos' && (
               <LibraryView
-                onOpenFile={handleOpenFile}
+                onOpenFile={() => handleOpenFile(true)}
                 onOpenFolder={handleOpenFolder}
                 onRelink={(v) => setRelinkVideoCandidate(v)}
               />
@@ -212,7 +223,7 @@ export const App: React.FC = () => {
             {activeTab === 'history' && <HistoryView />}
             {activeTab === 'continue-watching' && (
               <LibraryView
-                onOpenFile={handleOpenFile}
+                onOpenFile={() => handleOpenFile(true)}
                 onOpenFolder={handleOpenFolder}
                 onRelink={(v) => setRelinkVideoCandidate(v)}
               />
@@ -222,11 +233,11 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Overlays & Modals */}
       <CommandPalette
         isOpen={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
-        onOpenFile={handleOpenFile}
+        onOpenFile={() => handleOpenFile(true)}
+        onQuickOpen={() => handleOpenFile(false)}
         onOpenFolder={handleOpenFolder}
       />
 
@@ -239,7 +250,6 @@ export const App: React.FC = () => {
         onClose={() => setRelinkVideoCandidate(null)}
       />
 
-      {/* Toast Notification HUD */}
       <ToastContainer />
     </div>
   )
