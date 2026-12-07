@@ -1,0 +1,21 @@
+name: Dependency & Security Review
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4.2.2
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@3c4e664b6d85a9ccbe6f4a86c6f651d2a79923d4 # v4.5.0
+        with:
+          fail-on-severity: high

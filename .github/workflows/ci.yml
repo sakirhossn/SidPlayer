@@ -1,0 +1,64 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4.2.2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Build production bundles
+        run: npm run build
+
+      - name: Package Windows NSIS and Portable (unsigned CI validation)
+        run: npx electron-builder --win --publish never
+
+      - name: Generate CycloneDX SBOM
+        run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem .\release\*.exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+          Get-ChildItem .\release\*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h *$($_.Name)"
+          } | Out-File -Encoding ascii .\release\SHA256SUMS.txt
+
+      - name: Upload SBOM and checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886b43607fa02 # v4.6.2
+        with:
+          name: ci-sbom-and-checksums
+          path: |
+            sbom.cdx.json
+            release/SHA256SUMS.txt
+          retention-days: 14

@@ -1,0 +1,85 @@
+name: Release Build (Owner-Approved)
+
+on:
+  workflow_dispatch:
+    inputs:
+      require_signed:
+        description: 'Fail release if Authenticode signing credentials are missing'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-win:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4.2.2
+
+      - name: Verify release signing prerequisites
+        shell: pwsh
+        run: |
+          if ("${{ inputs.require_signed }}" -eq "true" -and [string]::IsNullOrWhiteSpace($env:CSC_LINK)) {
+            Write-Error "CSC_LINK code-signing secret is not configured while require_signed=true. Failing closed."
+            exit 1
+          }
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install, test, and build
+        run: |
+          npm ci
+          npm audit --omit=dev
+          npx tsc --noEmit
+          npm test
+          npm run build
+
+      - name: Package Windows release artifacts
+        run: npx electron-builder --win --publish never
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+
+      - name: Verify Authenticode signature when signing is required
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem .\release\*.exe
+          foreach ($exe in $exes) {
+            $sig = Get-AuthenticodeSignature $exe.FullName
+            Write-Host "$($exe.Name): $($sig.Status)"
+            if ("${{ inputs.require_signed }}" -eq "true" -and $sig.Status -ne "Valid") {
+              Write-Error "Authenticode signature invalid for $($exe.Name): $($sig.Status)"
+              exit 1
+            }
+          }
+
+      - name: Generate SHA256SUMS.txt and SBOM
+        shell: pwsh
+        run: |
+          npm sbom --sbom-format cyclonedx > .\release\sbom.cdx.json
+          Get-ChildItem .\release\*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h *$($_.Name)"
+          } | Out-File -Encoding ascii .\release\SHA256SUMS.txt
+
+      - name: Upload draft release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886b43607fa02 # v4.6.2
+        with:
+          name: sidplayer-windows-release
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+            release/SHA256SUMS.txt
+            release/sbom.cdx.json

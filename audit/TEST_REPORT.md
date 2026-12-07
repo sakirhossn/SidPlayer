@@ -1,133 +1,90 @@
 # SidPlayer — Test & Verification Report
 
-**Date:** 2026-10-18  
-**Test Runner:** Vitest v2.1.9  
-**Platform:** Windows 10/11 x64, Node.js v22.19.0  
-**Status:** PASSING (100%)  
+**Date:** 2026-12-07  
+**Branch:** `hardening-v2.1.0` (from `main` @ `8c3e9f90d90d88ef9c361d1b15b47072cd0bb198`)  
+**Environment:** Windows 10/11 x64, Node.js `v22.23.4`, npm `10.9.9`, Vitest `v5.1.2`, Vite `v8.4.1`, Electron `45.6.1`, `electron-builder` `26.18.1`, `FFprobe/FFmpeg` `2025-09-22-git-c9168717bf-full_build-www.gyan.dev`  
+**Automated Test Status:** **13/13 test files passed (58/58 tests, 0 failed, 0 skipped)**
 
 ---
 
-## 1. Test Suite Summary
+## 1. Test Suite Delta
 
-| Metric | Baseline (Pre-Audit) | Post-Remediation | Delta |
-| :--- | :--- | :--- | :--- |
-| **Total Test Files** | 6 | **9** | **+3 (+50%)** |
-| **Total Test Cases** | 25 | **46** | **+21 (+84%)** |
-| **Passing Tests** | 25 | **46** | **+21** |
-| **Failing Tests** | 0 | **0** | 0 |
-| **Duration** | ~3.35s | ~2.44s | -0.91s |
-
----
-
-## 2. Detailed Breakdown by Test Suite
-
-### 1. `tests/protocolSecurity.test.ts` (16 tests) — NEW
-- **RFC 7233 HTTP Range Header Parsing:**
-  - `✓ parses standard bounded range (bytes=0-499)`
-  - `✓ parses open-ended range (bytes=500-)`
-  - `✓ parses suffix range (bytes=-200) for last 200 bytes`
-  - `✓ caps suffix range if larger than file size (bytes=-2000)`
-  - `✓ returns invalid if start is beyond file size (bytes=1000-)`
-  - `✓ returns invalid if start > end (bytes=600-400)`
-  - `✓ returns invalid on empty dash (bytes=-)`
-  - `✓ returns invalid on non-numeric values`
-  - `✓ returns invalid when fileSize is 0`
-  - `✓ returns null if header does not start with bytes=`
-- **Media Path Authorization (LFI Prevention):**
-  - `✓ blocks arbitrary local system files (cmd.exe, id_rsa, win.ini)`
-  - `✓ allows files in SidPlayer temp cache`
-  - `✓ allows files in SidPlayer userData (thumbnails)`
-  - `✓ allows registered videos and subtitles from store`
-  - `✓ allows files located inside watched library folders`
-  - `✓ authorizes dynamically added paths (file dialog selections)`
-
-### 2. `tests/backupSanitizer.test.ts` (3 tests) — NEW
-- **Prototype Pollution Prevention:**
-  - `✓ strips __proto__ and prototype properties from objects`
-  - `✓ recursively sanitizes nested objects and arrays`
-  - `✓ handles primitive values safely`
-
-### 3. `tests/binaries.test.ts` (2 tests) — NEW
-- **Centralized Binary Discovery:**
-  - `✓ locates standard C:\ffmpeg\bin binaries when present`
-  - `✓ falls back to PATH command names when no disk files are matched`
-
-### 4. `tests/transmuxer.test.ts` (6 tests)
-- `✓ detects directly playable MP4/H.264 video`
-- `✓ detects MPEG-TS requires transmuxing`
-- `✓ detects AC3 audio requires audio remuxing`
-- `✓ detects HEVC/H.265 requires remux or transcode`
-- `✓ formats ffmpeg progress percentage`
-- `✓ generates valid cache key`
-
-### 5. `tests/subtitles.test.ts` (5 tests)
-- `✓ parses SRT time string to seconds`
-- `✓ parses ASS time string to seconds`
-- `✓ formats seconds to SRT time format`
-- `✓ formats seconds to ASS time format`
-- `✓ strips ASS styling tags from text`
-
-### 6. `tests/formatters.test.ts` (5 tests)
-- `✓ formats duration in seconds to mm:ss`
-- `✓ formats duration over 1 hour to hh:mm:ss`
-- `✓ formats file sizes in bytes to human-readable units`
-- `✓ formats bitrates to kbps and mbps`
-- `✓ formats dates to localized strings`
-
-### 7. `tests/libraryLogic.test.ts` (3 tests)
-- `✓ filters videos by search query`
-- `✓ filters videos by folder`
-- `✓ sorts videos by date, name, and size`
-
-### 8. `tests/playerStore.test.ts` (3 tests)
-- `✓ updates playback state and active video`
-- `✓ adjusts volume and mute toggling`
-- `✓ records resume positions`
-
-### 9. `tests/shellIntegration.test.ts` (3 tests)
-- `✓ generates valid .reg content for HKCU registration`
-- `✓ includes all video file extensions in SupportedTypes`
-- `✓ sets correct open command line for SidPlayer executable`
+| Metric | Prior Post-Audit Baseline (`2026-10-18`) | Final `hardening-v2.1.0` (`2026-12-07`) | Delta |
+| --- | --- | --- | --- |
+| **Test Files** | 9 | **13** | +4 |
+| **Total Test Cases** | 46 | **58** | +12 |
+| **Passing / Failed / Skipped** | 46 / 0 / 0 | **58 / 0 / 0** | +12 passed |
+| **Execution Time** | 2.44s | **4.91s** | Includes live scrypt KDF & FFmpeg media fixture tests |
 
 ---
 
-## 3. Verification Command Output
+## 2. Automated Verification Commands & Exact Outputs
 
-### Vitest Test Execution (`npm test`):
-```text
- RUN  v2.1.9 D:/Coding/Agent/SidPlayer
+### A. TypeScript Typecheck (`npx tsc --noEmit`)
+- **Exit Code:** `0`
+- **Duration:** `15.44s`
+- **Errors:** `0`
 
- ✓ tests/libraryLogic.test.ts (3 tests) 35ms
- ✓ tests/formatters.test.ts (5 tests) 20ms
- ✓ tests/binaries.test.ts (2 tests) 12ms
- ✓ tests/backupSanitizer.test.ts (3 tests) 12ms
- ✓ tests/shellIntegration.test.ts (3 tests) 14ms
- ✓ tests/protocolSecurity.test.ts (16 tests) 26ms
- ✓ tests/subtitles.test.ts (5 tests) 19ms
- ✓ tests/transmuxer.test.ts (6 tests) 18ms
- ✓ tests/playerStore.test.ts (3 tests) 10ms
+### B. Automated Test Suite (`npx vitest run`)
+- **Exit Code:** `0`
+- **Duration:** `4.91s`
 
- Test Files  9 passed (9)
-      Tests  46 passed (46)
-   Start at  00:39:18
-   Duration  2.44s
-```
+| Test File | Passed Cases | Duration | Coverage Focus |
+| --- | --- | --- | --- |
+| `tests/libraryLogic.test.ts` | 3 | 35ms | Library filtering, folder matching, date/name/size sorting |
+| `tests/formatters.test.ts` | 5 | 25ms | Duration, byte size, bitrate, and date formatting |
+| `tests/binaries.test.ts` | 2 | 33ms | Trusted FFmpeg/FFprobe discovery & non-CWD validation |
+| `tests/securityValidation.test.ts` | 5 | 25ms | App origin normalization, HTTPS external URL allowlist, primitive validators |
+| `tests/subtitles.test.ts` | 5 | 21ms | SRT/ASS timestamp parsing & tag stripping |
+| `tests/playerStore.test.ts` | 3 | 17ms | Playback state, volume/mute, resume positions |
+| `tests/transmuxer.test.ts` | 3 | 172ms | Codec/container classification & cache key generation |
+| `tests/backupSanitizer.test.ts` | 5 | 230ms | Schema/depth/prototype filtering, `ENOSPC` rollback, corrupted store `.bak` recovery |
+| `tests/protocolSecurity.test.ts` | 14 | 637ms | Strict RFC 7233 `Range` parser, LFI/sibling-prefix/junction containment, grant revocation, stream abort cleanup |
+| `tests/shellIntegration.test.ts` | 3 | 10ms | HKCU `.reg` export, centralized 14 extensions, safe command formatting |
+| `tests/updater.test.ts` | 2 | 8ms | Semver comparison with pre-release tags |
+| `tests/folderLock.test.ts` | 4 | 1725ms | Salted `scrypt` hashing, 5-attempt rate limit, lock redaction, PIN-gated removal, backup hash exclusion |
+| `tests/mediaFixtures.test.ts` | 4 | 1781ms | Synthesized real FFmpeg/FFprobe multi-audio MKV audio-track switching (`-f mp4`) & bounded GIF export enforcement |
+| **Total** | **58** | **4.91s** | **0 failures, 0 skipped** |
 
-### TypeScript Compiler Check (`npx tsc --noEmit`):
-```text
-Exit code: 0
-Stdout: (empty)
-Stderr: (empty)
-```
+### C. Production Build (`npm run build`)
+- **Exit Code:** `0`
+- **Duration:** `16.23s`
+- **Measured Bundle Outputs:**
+  - `dist/assets/index-BJUn67rM.js`: `353,674` bytes (~345.4 KB)
+  - `dist/assets/index-BprcyEqZ.css`: `37,882` bytes (~37.0 KB)
 
-### Vite Production Build (`npm run build`):
-```text
-✓ built in 6.83s
-dist/index.html                   0.74 kB │ gzip:  0.43 kB
-dist/assets/index-kFjEBVNf.css   41.30 kB │ gzip:  7.37 kB
-dist/assets/index-DOtEqy-g.js   344.52 kB │ gzip: 90.25 kB
-dist-electron/main/index.js      426.52 kB │ gzip: 112.65 kB
-dist-electron/preload/index.cjs   4.68 kB │ gzip:  1.22 kB
-✓ built in 2.33s
-Exit code: 0
-```
+### D. Dependency Audits
+- `npm audit --omit=dev` -> **Exit Code `0`**: `found 0 vulnerabilities`
+- `npm audit` -> **Exit Code `1`**: `12 vulnerabilities (11 moderate, 1 high)` — strictly in dev-only `electron-builder` transitive packages (`glob <=14.0.5`, `minimatch 7.0.0–11.0.7`, `tar <=8.0.1`), not included in `app.asar`.
+
+### E. Windows Packaging (`npx electron-builder --win --publish never`)
+- **Exit Code:** `0` (ASAR enabled, 7 Electron Fuses applied, `app.asar` size: `32,610,513` bytes / ~31.1 MB)
+- **Measured Artifact Checksums & Authenticode Status:**
+
+| Artifact | Size (Bytes) | SHA-256 | Authenticode Status |
+| --- | --- | --- | --- |
+| `SidPlayer Setup 2.0.1.exe` | `124,270,941` | `921D72B75F36D82948DE3279510A055648DA25FD3EF30C944E1FC8CE39E13F41` | `NotSigned` (no local cert configured) |
+| `SidPlayer 2.0.1.exe` (Portable) | `112,375,326` | `A826CB9C26A891F03C5C0959684A4E3325BF868BF1340DEE41213DBF3B987A45` | `NotSigned` (no local cert configured) |
+
+### F. Packaged Binary Smoke Tests (Isolated Temp `userData`, Host Execution Outside AppContainer Sandbox)
+1. **Unpacked App (`release\win-unpacked\SidPlayer.exe`):**
+   - Executed with isolated `--user-data-dir` and Chromium sandbox active (without `--no-sandbox`).
+   - Remained running cleanly across the 4-second check (`EXITED=False`).
+   - Confirmed `@electron/fuses` enforcement (`NODE_OPTIONS ignored due to disabled nodeOptions fuse`) and `app://sidplayer/index.html` boot with zero JS/IPC/CSP errors.
+   - Measured process footprint during idle launch: `PROCS=4`, main process `125.35 MB`, total Chromium working set `421.91 MB` (`[169.9, 125.3, 48.1, 78.5]` MB).
+   - Clean teardown confirmed (`CLEANUP_REMAINING=0`).
+   *(Note: Inside Antigravity's Windows AppContainer sandbox only, Chromium rejects launching due to missing `ALL APPLICATION PACKAGES` ACL on the workspace path; normal host Windows execution runs with full Chromium sandbox enabled.)*
+2. **Portable Executable (`release\SidPlayer 2.0.1.exe`):**
+   - Executed with isolated `userData`; remained alive without crash during the 6-second launch check (`PORTABLE_EXITED=False`), then cleaned up (`CLEANUP_LEFT=0`).
+
+---
+
+## 3. Manual & Clean-VM Verification Matrix
+
+| Scenario | Status | Notes / Limitations |
+| --- | --- | --- |
+| Clean Windows 10/11 VM **without FFmpeg** installed | **Blocked / Pending manual VM test** | Environment has FFmpeg/FFprobe on `C:\ffmpeg\bin`; diagnostics UI & graceful fallback error handling verified by unit tests & code inspection only. |
+| Interactive NSIS install, upgrade over v2.0.1, file associations & clean uninstall | **Blocked / Pending manual VM test** | Requires interactive UAC/Explorer shell session on disposable Windows VM to confirm clean registry cleanup without orphaned keys. |
+| Interactive UI walkthrough (Quick Play, 5k+ library scroll, chapter markers, audio delay, backup preview, PIN modals) | **Partially Verified (Build/Boot)** | Full React + TypeScript build (`tsc --noEmit` + Vite) passed and `SidPlayer.exe` rendered `app://sidplayer/index.html` cleanly; visual human click-through recommended before release tag. |
+| Hardware GPU codec matrix (4K H.264, H.265/HEVC, AV1) & VFR frame-stepping | **Pending manual hardware test** | Depends on target Windows GPU drivers / MediaFoundation decoders; automated fixture tests verified synthesized MKV audio switching & GIF export via real FFmpeg. |
+| Offline updater UI state & real GitHub Release download check | **Code Verified / Pending live tag** | Updater logic verified to separate Portable vs Installed and emit `error` on network failure; end-to-end auto-update requires a published draft release on GitHub. |
