@@ -64,22 +64,40 @@ jobs:
             }
           }
 
-      - name: Generate SHA256SUMS.txt and SBOM
+      - name: Stage release assets, SHA256SUMS.txt, and SBOM
         shell: pwsh
         run: |
-          npm sbom --sbom-format cyclonedx > .\release\sbom.cdx.json
-          Get-ChildItem .\release\*.exe | ForEach-Object {
+          $stage = ".\release\upload"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          npm sbom --sbom-format cyclonedx > (Join-Path $stage "sbom.cdx.json")
+          Get-ChildItem .\release\*.exe,.\release\*.blockmap | ForEach-Object {
+            $destName = $_.Name -replace ' ', '-'
+            Copy-Item $_.FullName (Join-Path $stage $destName) -Force
+          }
+          if (Test-Path .\release\latest.yml) {
+            Copy-Item .\release\latest.yml (Join-Path $stage "latest.yml") -Force
+          }
+          Get-ChildItem $stage -Filter "*.exe" | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h *$($_.Name)"
-          } | Out-File -Encoding ascii .\release\SHA256SUMS.txt
+          } | Out-File -Encoding ascii (Join-Path $stage "SHA256SUMS.txt")
 
-      - name: Upload draft release artifacts
+      - name: Create or update draft GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$ver"
+          gh release view $tag --json id *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag .\release\upload\* --clobber
+          } else {
+            gh release create $tag .\release\upload\* --draft --title "SidPlayer $tag" --generate-notes
+          }
+
+      - name: Upload workflow release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sidplayer-windows-release
-          path: |
-            release/*.exe
-            release/*.blockmap
-            release/latest.yml
-            release/SHA256SUMS.txt
-            release/sbom.cdx.json
+          path: release/upload/*
